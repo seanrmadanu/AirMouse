@@ -92,6 +92,8 @@ class GestureSettings:
     double_click_ms: int = 420       # gap between two pinches to count as a double click
     scroll_gain: float = 3.2
     scroll_deadzone: float = 0.004
+    scroll_invert_x: bool = False
+    scroll_invert_y: bool = False
     sequence_step_ms: int = 350      # each pose in a chord must be held this long
     sequence_window_ms: int = 4000   # whole chord must complete inside this
     custom_pose_threshold: float = 0.62   # k-NN match confidence floor
