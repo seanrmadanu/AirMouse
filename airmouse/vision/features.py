@@ -110,11 +110,19 @@ class HandFeatures:
         return bool(self.extended[FINGER_NAMES.index(name)])
 
     def descriptor(self, orientation_weight: float = 0.30) -> np.ndarray:
-        """Flat vector used to compare this hand against recorded poses."""
+        """Flat vector used to compare this hand against recorded poses.
+
+        A left hand is the mirror image of a right one, so its orientation
+        vectors come out reflected in x. Undoing that reflection here lets a
+        pose recorded with one hand match when shown with the other, while
+        leaving the vertical component - which is what separates thumbs-up
+        from thumbs-down - untouched.
+        """
         shape = self.canon[1:].reshape(-1)          # 60 dims, wrist is the origin
+        flip = -1.0 if self.handedness == "Left" else 1.0
         orient = np.array([
-            self.palm_normal[0], self.palm_normal[1], self.palm_normal[2],
-            self.up_vector[0], self.up_vector[1], self.up_vector[2],
+            self.palm_normal[0] * flip, self.palm_normal[1], self.palm_normal[2],
+            self.up_vector[0] * flip, self.up_vector[1], self.up_vector[2],
         ]) * orientation_weight
         return np.concatenate([shape, orient]).astype(np.float32)
 
