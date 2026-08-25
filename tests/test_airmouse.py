@@ -1,0 +1,379 @@
+"""End-to-end checks for AirMouse that need no camera and touch nothing real.
+
+Hands are synthesised with a small forward-kinematic model (airmouse.vision.
+synthetic) and all output goes through Cursor/Keyboard in dry-run mode, so this
+suite is safe to run at any time.
+
+    .venv/bin/python tests/test_airmouse.py
+"""
+from __future__ import annotations
+
+import itertools
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+os.environ.setdefault("AIRMOUSE_HOME", tempfile.mkdtemp(prefix="airmouse-test-"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import numpy as np
+
+from airmouse.config import Settings
+from airmouse.control.cursor import Cursor
+from airmouse.control.keyboard import Keyboard, ShortcutError, parse_shortcut
+from airmouse.control.screen import ScreenMapper
+from airmouse.engine.actions import Action, validate
+from airmouse.engine.bindings import Binding, BindingStore, Trigger
+from airmouse.engine.engine import Engine
+from airmouse.engine.gestures import PinchDetector, PoseStabilizer
+from airmouse.engine.pointer import PointerController
+from airmouse.engine.sequences import SequenceMatcher, SequenceSpec, conflicts_with
+from airmouse.vision import features as F
+from airmouse.vision import poses as P
+from airmouse.vision import synthetic as S
+from airmouse.vision.filters import Hysteresis, OneEuroFilter, StickyDeadzone
+from airmouse.vision.library import PoseLibrary, RecordedPose
+
+PASS, FAIL = [], []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    (PASS if ok else FAIL).append(name)
+    mark = "ok  " if ok else "FAIL"
+    print(f"  [{mark}] {name}" + (f"  -- {detail}" if detail else ""))
+
+
+def section(title: str) -> None:
+    print(f"\n{title}\n" + "-" * 62)
+
+
+# ---------------------------------------------------------------------------
+def test_features() -> None:
+    section("Feature extraction")
+    base = F.extract(S.pose("peace"), "Right")
+    drift = max(
+        float(np.linalg.norm(F.extract(S.pose("peace", **kw), "Right").canon - base.canon))
+        for kw in (dict(roll=40), dict(yaw=-30), dict(pitch=25),
+                   dict(size=0.5), dict(center=(0.2, 0.8)))
+    )
+    check("canonical frame is pose/scale/position invariant", drift < 1e-9, f"drift={drift:.2e}")
+
+    right = F.extract(S.pose("peace"), "Right")
+    left = F.extract(S.pose("peace", mirror=True), "Left")
+    d = float(np.linalg.norm(right.canon - left.canon))
+    check("left and right hands fold onto each other", d < 1e-9, f"drift={d:.2e}")
+    od = float(np.linalg.norm(right.descriptor() - left.descriptor()))
+    check("descriptors agree across hands", od < 1e-6, f"drift={od:.2e}")
+
+
+def test_poses() -> None:
+    section("Pose recognition")
+    hits = [(n, P.classify(F.extract(S.pose(n), "Right")).name) for n in S.POSES]
+    wrong = [(a, b) for a, b in hits if a != b]
+    check(f"all {len(hits)} built-in poses classify correctly", not wrong, str(wrong))
+
+    rng = np.random.default_rng(7)
+    tot = hit = 0
+    for name in S.POSES:
+        for _ in range(20):
+            p = S.pose(name, roll=float(rng.uniform(-25, 25)), yaw=float(rng.uniform(-25, 25)),
+                       size=float(rng.uniform(0.18, 0.36)),
+                       center=(float(rng.uniform(.3, .7)), float(rng.uniform(.3, .7))))
+            p = p + rng.normal(0, 0.005, p.shape)
+            tot += 1
+            hit += P.classify(F.extract(p, "Right")).name == name
+    acc = hit / tot
+    check("robust to realistic landmark noise", acc >= 0.95, f"{acc*100:.1f}% over {tot} trials")
+
+    fists = [P.is_pinching(F.extract(S.pose("fist", curls=(c,)*5), "Right")) for c in (.7, .85, 1.)]
+    check("a fist never reads as a pinch", not any(fists))
+    check("a real pinch does", P.is_pinching(F.extract(S.pose("pinch"), "Right")))
+
+
+def test_library() -> None:
+    section("Recorded poses")
+    rng = np.random.default_rng(11)
+
+    def samples(name, n=40):
+        out = []
+        for _ in range(n):
+            p = S.pose(name, roll=float(rng.uniform(-18, 18)), size=float(rng.uniform(.20, .34)))
+            out.append(F.extract(p + rng.normal(0, .004, p.shape), "Right").descriptor())
+        return np.stack(out)
+
+    lib = PoseLibrary(path=Path(tempfile.mkdtemp()) / "p.json")
+    for n in ("peace", "horns", "shaka"):
+        lib.add(RecordedPose(f"{n}_c", n.title(), samples(n)))
+
+    good = all(
+        (lambda m: m is not None and m[0] == f"{q}_c")(
+            lib.match(F.extract(S.pose(q) + rng.normal(0, .004, (21, 3)), "Right")))
+        for q in ("peace", "horns", "shaka")
+    )
+    check("recorded poses match themselves", good)
+    rejects = [lib.match(F.extract(S.pose(q), "Right")) for q in ("fist", "open_palm", "point")]
+    check("unrelated poses are rejected", all(r is None for r in rejects))
+
+    lib.save()
+    check("library round-trips through disk", len(PoseLibrary.load(lib.path)) == 3)
+
+    names = list(S.POSES)
+    sets = {n: samples(n, 25) for n in names}
+    intra = max(float(np.linalg.norm(X - X.mean(0), axis=1).mean()) for X in sets.values())
+    inter = min(float(np.linalg.norm(sets[a].mean(0) - sets[b].mean(0)))
+                for a, b in itertools.combinations(names, 2))
+    check("pose classes stay well separated", inter / intra > 3.0,
+          f"{inter/intra:.1f}x margin")
+
+
+def test_filters() -> None:
+    section("Pointer smoothing")
+    AMP, FPS = 1728 / 0.56, 30
+    rng = np.random.default_rng(4)
+    sigma = 0.002 * AMP
+    f = OneEuroFilter(1.0, 0.03)
+    dz = StickyDeadzone(16.0, 1.0)
+    t, dt, base = 0.0, 1 / FPS, np.array([864.0, 540.0])
+    prev = None
+    for _ in range(90):
+        t += dt
+        prev = dz(f(base + rng.normal(0, sigma, 2), t), dt).copy()
+    steps = []
+    for _ in range(120):
+        t += dt
+        y = dz(f(base + rng.normal(0, sigma, 2), t), dt).copy()
+        steps.append(float(np.linalg.norm(y - prev)))
+        prev = y
+    shake = float(np.mean(steps))
+    check("cursor is still at rest", shake < 0.5, f"{shake:.3f} px/frame")
+
+    lag = []
+    for i in range(45):
+        t += dt
+        tgt = base + np.array([500.0 * i / FPS, 0.0])
+        lag.append(float(np.linalg.norm(dz(f(tgt + rng.normal(0, sigma, 2), t), dt) - tgt)))
+    ms = float(np.mean(lag[15:])) / 500 * 1000
+    check("keeps up while moving", ms < 30, f"{ms:.0f} ms lag at 500 px/s")
+
+    h = Hysteresis(0.42, 0.58)
+    states = [h.update(v) for v in (0.6, 0.5, 0.45, 0.41, 0.44, 0.5, 0.55, 0.6)]
+    check("pinch hysteresis latches", states == [False]*3 + [True]*4 + [False])
+
+
+def test_gestures() -> None:
+    section("Gesture timing")
+    st = PoseStabilizer(0.12)
+    t = 0.0
+    events = []
+    for p in ["peace"]*2 + ["point"] + ["peace"]*6 + ["fist"]*8:
+        t += 1/30
+        events += st.update(p, t)
+    names = [e.name for e in events if e.kind == "enter"]
+    check("single-frame flicker is suppressed", "pose:point" not in names, str(names))
+
+    pd = PinchDetector()
+    t = 0.0
+    got = []
+
+    def run(d, n):
+        nonlocal t
+        for _ in range(n):
+            t += 1/30
+            got.extend(pd.update(d, t))
+
+    run(0.9, 3); run(0.1, 6); run(0.9, 3)
+    run(0.1, 6); run(0.9, 3)
+    run(0.9, 20); run(0.1, 25); run(0.9, 3)
+    taps = [e.detail.get("count") for e in got if e.name == "pinch:tap"]
+    holds = [e.kind for e in got if e.name == "pinch:hold"]
+    check("tap then quick second tap reads as a double", taps == [1, 2], str(taps))
+    check("a long pinch becomes a hold", holds == ["enter", "exit"], str(holds))
+
+
+def test_sequences() -> None:
+    section("Gesture chords")
+    specs = [SequenceSpec("a", ("fist", "peace"))]
+    m = SequenceMatcher(0.35, 4.0)
+    t = 0.0
+    fired = []
+    for p in ("fist", "peace"):
+        m.on_pose_enter(p, t)
+        for k in range(5):
+            fired += m.update(specs, t + 0.5 * (k + 1) / 5)
+        t += 0.5
+    check("a completed chord fires once", fired == ["a"], str(fired))
+
+    m.reset()
+    t = 0.0
+    fired = []
+    for p in ("fist", "peace"):
+        m.on_pose_enter(p, t)
+        for k in range(5):
+            fired += m.update(specs, t + 0.2 * (k + 1) / 5)
+        t += 0.2
+    check("poses held too briefly do not fire", not fired)
+
+    m.reset()
+    for i, p in enumerate(("fist", "none", "peace")):
+        m.on_pose_enter(p, i * 0.5)
+    check("transitional shapes do not break a chord", m.update(specs, 1.6) == ["a"])
+    check("prefix chords are refused",
+          conflicts_with(("fist", "peace", "gun"), specs) == "a")
+
+
+def test_pointer() -> None:
+    section("Cursor control")
+    st = Settings()
+    cur = Cursor(dry_run=True)
+    pc = PointerController(st.pointer, st.gestures, ScreenMapper(st.pointer.region), cur)
+    t, dt = [0.0], 1/30
+
+    def step(x, y, **kw):
+        t[0] += dt
+        pc.update(F.extract(S.pose("point", center=(x, y)), "Right"), t[0], dt, **kw)
+
+    for _ in range(15):
+        step(0.70, 0.45)
+    before = [e for e in cur.events if e.kind == "move"][-1]
+    for x in np.linspace(0.70, 0.35, 15):
+        step(x, 0.45, freeze=True)
+    frozen = [e for e in cur.events if e.kind == "move"][-1]
+    check("freeze parks the cursor", abs(frozen.x - before.x) < 1e-6)
+
+    n = len(cur.events)
+    for _ in range(8):
+        step(0.35, 0.45)
+    moves = [e for e in cur.events[n:] if e.kind == "move"]
+    jump = abs(moves[0].x - before.x)
+    check("releasing freeze does not teleport the cursor", jump < 1.0, f"{jump:.2f} px")
+
+    travel = {}
+    for mode in (False, True):
+        pc.reset()
+        cur.events.clear()
+        for _ in range(12):
+            step(0.45, 0.45, precision=mode)
+        a = [e for e in cur.events if e.kind == "move"][-1].x
+        for x in np.linspace(0.45, 0.55, 20):
+            step(x, 0.45, precision=mode)
+        for _ in range(5):
+            step(0.55, 0.45, precision=mode)
+        travel[mode] = abs([e for e in cur.events if e.kind == "move"][-1].x - a)
+    ratio = travel[True] / travel[False]
+    check("precision mode slows the cursor", 0.2 < ratio < 0.5, f"{ratio:.2f}x")
+
+
+def test_actions() -> None:
+    section("Actions and bindings")
+    for spec in ("cmd+c", "cmd+shift+4", "ctrl+alt+delete", "f5", "playpause"):
+        parse_shortcut(spec)
+    bad = 0
+    for spec in ("cmd+", "+c", "", "cmd++c", "zzz"):
+        try:
+            parse_shortcut(spec)
+        except ShortcutError:
+            bad += 1
+    check("shortcut parser accepts valid and rejects malformed", bad == 5, f"{bad}/5 rejected")
+    check("bad shortcut is caught", validate(Action("key.shortcut", {"keys": "cmd+nope"})))
+    check("bare URL scheme is caught", validate(Action("url.open", {"url": "https://"})))
+    check("valid action passes", validate(Action("url.open", {"url": "https://x.com"})) is None)
+
+    store = BindingStore(path=Path(tempfile.mkdtemp()) / "b.json")
+    check("defaults cover the mouse", len(store) == 6, f"{len(store)} bindings")
+    store.add(Binding("bad", Trigger("pose:four"),
+                      [Action("key.shortcut", {"keys": "cmd+bogus"})], "Bad"))
+    check("problems are surfaced", any("bogus" in p for p in store.problems()))
+    store.save()
+    check("bindings round-trip", len(BindingStore.load(store.path)) == len(store))
+
+
+def test_engine() -> None:
+    section("Full pipeline")
+    rng = np.random.default_rng(5)
+    st = Settings()
+    st.control_enabled = True
+    cur, kb = Cursor(dry_run=True), Keyboard(dry_run=True)
+    lib, binds = PoseLibrary(), BindingStore()
+
+    samples = []
+    for _ in range(40):
+        p = S.pose("shaka", roll=float(rng.uniform(-15, 15)), size=float(rng.uniform(.22, .32)))
+        samples.append(F.extract(p + rng.normal(0, .004, p.shape), "Right").descriptor())
+    lib.add(RecordedPose("hang_loose", "Hang Loose", np.stack(samples)))
+    binds.add(Binding("u1", Trigger("pose:hang_loose"),
+                      [Action("key.shortcut", {"keys": "cmd+shift+4"})], "Screenshot"))
+    binds.add(binds.new_sequence_binding(("three", "gun"),
+                                         [Action("app.launch", {"app": "Safari"})], "Safari"))
+
+    eng = Engine(st, lib, binds, cur, kb, ScreenMapper(st.pointer.region))
+    t = [0.0]
+
+    def hold(pose, secs, center=(0.5, 0.45)):
+        for _ in range(int(secs * 30)):
+            t[0] += 1/30
+            eng.process(F.extract(S.pose(pose, center=center), "Right"), t[0])
+
+    hold("point", 0.3)
+    kb.events.clear()
+    hold("shaka", 0.6)
+    check("a recorded pose is recognised and fires",
+          eng.status.source == "custom" and any(e.detail == "cmd+shift+4" for e in kb.events),
+          f"{eng.status.pose} @ {eng.status.confidence:.2f}")
+
+    hold("point", 0.4)
+    eng.runner.log.clear()
+    hold("three", 0.6)
+    hold("gun", 0.6)
+    check("a chord fires its action", any("Safari" in x for x in eng.runner.log))
+
+    cur.events.clear()
+    hold("point", 0.4)
+    hold("pinch", 0.2); hold("point", 0.2)
+    hold("pinch", 0.2); hold("point", 0.4)
+    hold("pinch", 0.9); hold("point", 0.3)
+    presses = [(e.button, e.count) for e in cur.events if e.kind == "press"]
+    check("click, double click and drag all fire",
+          presses == [("left", 1), ("left", 1), ("left", 2), ("left", 1)], str(presses))
+
+    st2 = Settings(); st2.control_enabled = True
+    cur2 = Cursor(dry_run=True)
+    eng2 = Engine(st2, PoseLibrary(), BindingStore(), cur2, Keyboard(dry_run=True),
+                  ScreenMapper(st2.pointer.region))
+    tt = 0.0
+    for _ in range(15):
+        tt += 1/30
+        eng2.process(F.extract(S.pose("peace", center=(0.5, 0.40)), "Right"), tt)
+    cur2.events.clear()
+    for y in np.linspace(0.40, 0.58, 18):
+        tt += 1/30
+        eng2.process(F.extract(S.pose("peace", center=(0.5, y)), "Right"), tt)
+    dy = sum(e.dy for e in cur2.events if e.kind == "scroll")
+    check("hand down scrolls content down", dy > 0, f"dy={dy:+d}")
+
+    hold("pinch", 0.9)
+    dragging = "drag" in eng.status.modes and cur.held_buttons
+    for _ in range(5):
+        t[0] += 1/30
+        eng.process(None, t[0])
+    check("losing the hand releases every held button",
+          dragging and not cur.held_buttons and not eng.status.modes)
+
+    eng.set_control(False)
+    check("disarming releases everything", not cur.held_buttons and not eng.active_modes)
+
+
+def main() -> int:
+    print("AirMouse test suite (no camera, nothing real is touched)")
+    for fn in (test_features, test_poses, test_library, test_filters, test_gestures,
+               test_sequences, test_pointer, test_actions, test_engine):
+        fn()
+    print("\n" + "=" * 62)
+    print(f"{len(PASS)} passed, {len(FAIL)} failed")
+    for f in FAIL:
+        print("  FAILED:", f)
+    return 1 if FAIL else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
