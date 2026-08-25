@@ -1,0 +1,120 @@
+"""Recognising hand shapes: built-in rules plus user-recorded custom poses."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from . import features as F
+
+E, C, X = 1, 0, None   # expected finger state: extended, curled, don't-care
+
+
+@dataclass(frozen=True)
+class PoseRule:
+    name: str
+    label: str
+    pattern: tuple            # 5 entries, thumb..pinky, each E / C / X
+    hint: str = ""
+    priority: float = 0.0     # nudges ties toward the more specific shape
+
+
+#: Ordered so that the more specific shapes win ties.
+BUILTIN_RULES: tuple[PoseRule, ...] = (
+    PoseRule("open_palm", "Open palm", (E, E, E, E, E), "All five fingers spread", 0.05),
+    PoseRule("fist", "Fist", (C, C, C, C, C), "Closed hand", 0.05),
+    PoseRule("point", "Point", (C, E, C, C, C), "Index finger only", 0.04),
+    PoseRule("peace", "Peace", (C, E, E, C, C), "Index + middle up", 0.04),
+    PoseRule("three", "Three", (C, E, E, E, C), "Index, middle, ring", 0.02),
+    PoseRule("four", "Four", (C, E, E, E, E), "Four fingers, thumb tucked", 0.02),
+    PoseRule("gun", "Finger gun", (E, E, C, C, C), "Thumb + index, L shape", 0.03),
+    PoseRule("horns", "Horns", (C, E, C, C, E), "Index + pinky", 0.03),
+    PoseRule("shaka", "Shaka", (E, C, C, C, E), "Thumb + pinky", 0.03),
+    PoseRule("pinky_up", "Pinky", (C, C, C, C, E), "Pinky only", 0.02),
+    PoseRule("thumb_out", "Thumb out", (E, C, C, C, C), "Thumb only", 0.02),
+)
+
+#: Shapes recognised by geometry rather than by finger extension alone.
+SPECIAL_POSES = ("pinch", "ok")
+
+ALL_BUILTIN = tuple(r.name for r in BUILTIN_RULES) + SPECIAL_POSES
+
+LABELS = {r.name: r.label for r in BUILTIN_RULES} | {
+    "pinch": "Pinch", "ok": "OK sign",
+    "thumbs_up": "Thumbs up", "thumbs_down": "Thumbs down",
+}
+HINTS = {r.name: r.hint for r in BUILTIN_RULES} | {
+    "pinch": "Thumb and index tips together",
+    "ok": "Thumb + index ring, other fingers up",
+}
+
+
+@dataclass
+class PoseMatch:
+    name: str
+    confidence: float
+    source: str = "builtin"      # "builtin" | "custom"
+
+    @property
+    def label(self) -> str:
+        return LABELS.get(self.name, self.name.replace("_", " ").title())
+
+
+def _extension_score(feat: F.HandFeatures, finger: int) -> float:
+    """1.0 when the finger reads as clearly straight, 0.0 when clearly folded."""
+    if finger == 0:
+        thumb_out = -float(feat.canon[F.THUMB_TIP][0])
+        return float(np.clip((thumb_out - 0.40) / 0.35, 0.0, 1.0))
+    curl = float(feat.curls[finger])
+    span = F.CURLED_CURL - F.EXTENDED_CURL
+    return float(np.clip(1.0 - (curl - F.EXTENDED_CURL) / span, 0.0, 1.0))
+
+
+def rule_scores(feat: F.HandFeatures) -> dict[str, float]:
+    """Score every built-in finger-pattern rule from 0..1."""
+    ext = np.array([_extension_score(feat, i) for i in range(5)])
+    out: dict[str, float] = {}
+    for rule in BUILTIN_RULES:
+        parts = [
+            ext[i] if want == E else 1.0 - ext[i]
+            for i, want in enumerate(rule.pattern) if want is not X
+        ]
+        out[rule.name] = float(np.mean(parts)) + rule.priority if parts else 0.0
+    return out
+
+
+def is_pinching(feat: F.HandFeatures, finger: int = 1, threshold: float = 0.42) -> bool:
+    """True when the thumb tip meets fingertip ``finger`` (1=index .. 4=pinky).
+
+    A closed fist also brings the thumb near the fingertips, so the finger must
+    be reasonably straight for this to count as a deliberate pinch.
+    """
+    if not (1 <= finger <= 4):
+        raise ValueError("finger must be 1..4")
+    return bool(feat.pinch[finger - 1] < threshold and feat.curls[finger] < 0.55)
+
+
+def classify(
+    feat: F.HandFeatures,
+    pinch_threshold: float = 0.42,
+    min_confidence: float = 0.55,
+) -> PoseMatch:
+    """Best built-in shape for this hand, or ``none`` when nothing fits."""
+    if is_pinching(feat, 1, pinch_threshold):
+        others = np.mean([_extension_score(feat, i) for i in (2, 3, 4)])
+        if others > 0.6:
+            return PoseMatch("ok", float(0.6 + 0.4 * others))
+        tightness = float(np.clip(1.0 - feat.pinch[0] / max(pinch_threshold, 1e-6), 0.0, 1.0))
+        return PoseMatch("pinch", float(0.65 + 0.35 * tightness))
+
+    scores = rule_scores(feat)
+    name, score = max(scores.items(), key=lambda kv: kv[1])
+    score = min(score, 1.0)
+    if score < min_confidence:
+        return PoseMatch("none", score)
+
+    if name == "thumb_out":
+        # Distinguish up from down by where the thumb points on screen.
+        thumb_dir = feat.raw[F.THUMB_TIP] - feat.raw[F.THUMB_MCP]
+        name = "thumbs_up" if thumb_dir[1] < 0 else "thumbs_down"
+    return PoseMatch(name, score)

@@ -149,7 +149,10 @@ def extract(landmarks: np.ndarray, handedness: str = "Unknown", score: float = 1
 
     palm_center = pts[list(PALM_POINTS)].mean(axis=0)
     up_vec = rot[:, 1]
-    normal = rot[:, 2]
+    # `across` runs index->pinky, which reverses between hands, so the derived
+    # normal flips sign for a left hand even when the palm faces the same way.
+    # Undo that so orientation means the same thing for both hands.
+    normal = rot[:, 2] * (-1.0 if left else 1.0)
     roll = float(np.degrees(np.arctan2(up_vec[0], -up_vec[1])))
 
     return HandFeatures(
