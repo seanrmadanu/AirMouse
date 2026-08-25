@@ -613,7 +613,7 @@ class HelpPage(Page):
             w.destroy()
         tk.Label(self.perm_body, text=f"Running as {permissions.host_app()}",
                  bg=theme.PANEL, fg=theme.FAINT, font=theme.font(10)).pack(anchor="w", pady=(0, 8))
-        for p in permissions.check_all(include_camera=not self.app.runtime.started):
+        for p in permissions.check_all():
             row = tk.Frame(self.perm_body, bg=theme.PANEL)
             row.pack(fill="x", pady=4)
             theme.Badge(row, "granted" if p.granted else "needed",
@@ -626,6 +626,10 @@ class HelpPage(Page):
                 theme.FlatButton(row, "Open Settings",
                                  lambda k=p.key: permissions.open_settings(k),
                                  kind="ghost", size=11, pad=(10, 4)).pack(side="right")
+                if p.can_prompt:
+                    theme.FlatButton(row, "Request access", self._request_camera,
+                                     kind="primary", size=11,
+                                     pad=(10, 4)).pack(side="right", padx=6)
                 tk.Label(self.perm_body, text=p.how, bg=theme.PANEL, fg=theme.FAINT,
                          font=theme.font(10), wraplength=660,
                          justify="left").pack(anchor="w", padx=4)
@@ -636,3 +640,13 @@ class HelpPage(Page):
                  wraplength=660, justify="left").pack(anchor="w", pady=(10, 0))
         theme.FlatButton(self.perm_body, "Re-check", self.refresh_permissions,
                          kind="quiet", size=11, pad=(10, 4)).pack(anchor="w", pady=8)
+
+    def _request_camera(self) -> None:
+        """Ask macOS for the camera prompt, then pick the answer up on the UI thread."""
+        permissions.request_camera_access()
+        self.after(1200, self._after_camera_prompt)
+
+    def _after_camera_prompt(self) -> None:
+        self.refresh_permissions()
+        if permissions.check_camera() and not self.app.runtime.started:
+            self.app.restart_runtime()

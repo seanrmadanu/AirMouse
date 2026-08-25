@@ -7,13 +7,27 @@ import time
 import cv2
 import numpy as np
 
+from .. import permissions
+
 
 class CameraError(RuntimeError):
     pass
 
 
+#: Raised instead of letting OpenCV request camera access itself. Doing that from
+#: the UI thread aborts the process on a GIL assertion, so authorization is always
+#: settled through AVFoundation before any capture object is created.
+NOT_AUTHORIZED = (
+    "AirMouse does not have camera access yet.\n"
+    "Open the Setup page to grant it, or enable {who} under\n"
+    "System Settings > Privacy & Security > Camera, then relaunch."
+)
+
+
 def list_cameras(limit: int = 5) -> list[int]:
     """Indices that can actually be opened. Slow, so call it sparingly."""
+    if not permissions.camera_ready():
+        return []
     found = []
     for i in range(limit):
         cap = cv2.VideoCapture(i)
@@ -42,13 +56,14 @@ class Camera:
 
     # ---- lifecycle -------------------------------------------------------
     def open(self) -> None:
+        if not permissions.camera_ready():
+            raise CameraError(NOT_AUTHORIZED.format(who=permissions.host_app()))
         cap = cv2.VideoCapture(self.index)
         if not cap.isOpened():
             cap.release()
             raise CameraError(
-                f"Could not open camera {self.index}. On macOS this usually means the app "
-                f"running AirMouse has not been granted Camera access "
-                f"(System Settings > Privacy & Security > Camera)."
+                f"Could not open camera {self.index}. Another app may be using it, "
+                f"or that index may not exist - try Detect cameras in Settings."
             )
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)

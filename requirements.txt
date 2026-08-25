@@ -6,4 +6,7 @@ opencv-python>=4.8
 numpy>=1.24
 pynput>=1.7
 pyobjc-framework-Quartz>=9.0
+# Used to read camera authorization without opening the device; probing with
+# OpenCV instead aborts the process on a GIL assertion when access is undetermined.
+pyobjc-framework-AVFoundation>=9.0
 pillow>=10.0
