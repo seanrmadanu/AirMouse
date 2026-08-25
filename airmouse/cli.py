@@ -30,7 +30,7 @@ def cmd_list(_args) -> int:
     bindings = BindingStore.load()
     print("Gestures\n" + "=" * 60)
     for b in bindings:
-        flag = " " if b.enabled else "x"
+        flag = "x" if b.enabled else " "
         print(f" [{flag}] {trigger_label(b.trigger, library):32s} {b.summary}")
     if len(library):
         print("\nGestures you recorded\n" + "=" * 60)
