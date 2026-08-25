@@ -70,11 +70,16 @@ class PointerSettings:
     region: list = field(default_factory=lambda: [0.22, 0.18, 0.78, 0.72])
     anchor: str = "palm"         # "palm" | "index"
     # One Euro filter: lower mincutoff = smoother at rest, higher beta = snappier on fast moves.
-    smoothing_mincutoff: float = 1.2
-    smoothing_beta: float = 0.010
+    # One Euro filter, applied in screen pixels (tuned by sweep, see docs).
+    smoothing_mincutoff: float = 1.0
+    smoothing_beta: float = 0.03
     relative_gain: float = 2.6
     precision_factor: float = 0.35   # cursor speed multiplier in precision mode
-    move_deadzone_px: float = 0.8    # ignore sub-pixel jitter
+    # Velocity-adaptive deadzone: wide while aiming, ~0 while travelling.
+    deadzone_px: float = 16.0
+    deadzone_min_px: float = 1.0
+    deadzone_slow_speed: float = 60.0
+    deadzone_fast_speed: float = 400.0
     freeze_on_click_ms: int = 180    # hold cursor still around a click so it lands where aimed
 
 
