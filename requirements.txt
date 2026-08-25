@@ -1,0 +1,9 @@
+# mediapipe 1.0.x crashes on macOS with "DrishtiMetalHelper ... Service is unavailable"
+# in TensorsToDetectionsCalculator::Open() on every detection, for both the CPU and
+# GPU delegate and in all running modes. 0.10.35 is the newest release that works.
+mediapipe==0.10.35
+opencv-python>=4.8
+numpy>=1.24
+pynput>=1.7
+pyobjc-framework-Quartz>=9.0
+pillow>=10.0
