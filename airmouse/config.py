@@ -1,0 +1,140 @@
+"""Paths, persisted settings, and the on-disk layout for user data."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from dataclasses import dataclass, field, asdict, fields
+from pathlib import Path
+from typing import Any
+
+PACKAGE_ROOT = Path(__file__).resolve().parent
+PROJECT_ROOT = PACKAGE_ROOT.parent
+
+
+def _home() -> Path:
+    override = os.environ.get("AIRMOUSE_HOME")
+    return Path(override).expanduser() if override else Path.home() / ".airmouse"
+
+
+HOME = _home()
+CONFIG_PATH = HOME / "config.json"
+POSES_PATH = HOME / "poses.json"
+BINDINGS_PATH = HOME / "bindings.json"
+MODELS_DIR = HOME / "models"
+MODEL_NAME = "hand_landmarker.task"
+MODEL_URL = (
+    "https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
+    "hand_landmarker/float16/1/hand_landmarker.task"
+)
+
+
+def ensure_home() -> Path:
+    HOME.mkdir(parents=True, exist_ok=True)
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    return HOME
+
+
+def model_path() -> Path:
+    """Return the landmarker model, seeding it from the repo copy if present."""
+    ensure_home()
+    dest = MODELS_DIR / MODEL_NAME
+    if dest.exists():
+        return dest
+    bundled = PROJECT_ROOT / "models" / MODEL_NAME
+    if bundled.exists():
+        shutil.copy2(bundled, dest)
+        return dest
+    return dest  # caller checks .exists() and downloads
+
+
+# --------------------------------------------------------------------------
+# Settings
+# --------------------------------------------------------------------------
+
+@dataclass
+class CameraSettings:
+    index: int = 0
+    width: int = 640
+    height: int = 480
+    mirror: bool = True          # selfie view; makes hand motion match cursor motion
+    max_hands: int = 1
+    detection_confidence: float = 0.5
+    tracking_confidence: float = 0.5
+
+
+@dataclass
+class PointerSettings:
+    mode: str = "absolute"       # "absolute" | "relative"
+    # Active region of the frame mapped to the whole screen (normalised 0..1).
+    region: list = field(default_factory=lambda: [0.22, 0.18, 0.78, 0.72])
+    anchor: str = "palm"         # "palm" | "index"
+    # One Euro filter: lower mincutoff = smoother at rest, higher beta = snappier on fast moves.
+    smoothing_mincutoff: float = 1.2
+    smoothing_beta: float = 0.010
+    relative_gain: float = 2.6
+    precision_factor: float = 0.35   # cursor speed multiplier in precision mode
+    move_deadzone_px: float = 0.8    # ignore sub-pixel jitter
+    freeze_on_click_ms: int = 180    # hold cursor still around a click so it lands where aimed
+
+
+@dataclass
+class GestureSettings:
+    pose_hold_ms: int = 120          # a pose must be stable this long to count as "held"
+    pinch_on: float = 0.42           # normalised thumb-index distance to close a pinch
+    pinch_off: float = 0.58          # hysteresis: distance to reopen it
+    click_max_ms: int = 400          # pinch shorter than this = click, longer = drag
+    double_click_ms: int = 420       # gap between two pinches to count as a double click
+    scroll_gain: float = 3.2
+    scroll_deadzone: float = 0.004
+    sequence_step_ms: int = 350      # each pose in a chord must be held this long
+    sequence_window_ms: int = 4000   # whole chord must complete inside this
+    custom_pose_threshold: float = 0.62   # k-NN match confidence floor
+    orientation_weight: float = 0.30
+
+
+@dataclass
+class Settings:
+    camera: CameraSettings = field(default_factory=CameraSettings)
+    pointer: PointerSettings = field(default_factory=PointerSettings)
+    gestures: GestureSettings = field(default_factory=GestureSettings)
+    control_enabled: bool = False    # start paused; user arms it deliberately
+    show_overlay: bool = True
+
+    # ---- persistence -----------------------------------------------------
+    @classmethod
+    def load(cls, path: Path | None = None) -> "Settings":
+        path = path or CONFIG_PATH
+        if not path.exists():
+            return cls()
+        try:
+            raw = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            return cls()
+        return cls.from_dict(raw)
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> "Settings":
+        s = cls()
+        for f in fields(cls):
+            if f.name not in raw:
+                continue
+            value = raw[f.name]
+            current = getattr(s, f.name)
+            if hasattr(current, "__dataclass_fields__") and isinstance(value, dict):
+                for sub in fields(current):
+                    if sub.name in value:
+                        setattr(current, sub.name, value[sub.name])
+            else:
+                setattr(s, f.name, value)
+        return s
+
+    def save(self, path: Path | None = None) -> None:
+        path = path or CONFIG_PATH
+        ensure_home()
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(asdict(self), indent=2))
+        tmp.replace(path)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
