@@ -126,9 +126,13 @@ def validate(action: Action) -> str | None:
     if action.type == "app.launch" and not str(action.params.get("app", "")).strip():
         return "No application chosen"
     if action.type == "url.open":
-        url = str(action.params.get("url", ""))
-        if not url.startswith(("http://", "https://", "file://", "mailto:")):
+        url = str(action.params.get("url", "")).strip()
+        schemes = ("http://", "https://", "file://", "mailto:")
+        if not url.startswith(schemes):
             return "URL must start with http://, https://, file:// or mailto:"
+        rest = next(url[len(s):] for s in schemes if url.startswith(s))
+        if not rest.strip():
+            return "URL is only a scheme - add the address after it."
     return None
 
 
