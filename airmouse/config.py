@@ -88,7 +88,11 @@ class GestureSettings:
     pose_hold_ms: int = 120          # a pose must be stable this long to count as "held"
     pinch_on: float = 0.42           # normalised thumb-index distance to close a pinch
     pinch_off: float = 0.58          # hysteresis: distance to reopen it
-    click_max_ms: int = 400          # pinch shorter than this = click, longer = drag
+    # A drag is a pinch you move during. This is only the fallback for a pinch
+    # held still: generous, because pinching in the air is far slower than
+    # clicking a mouse and a tight limit turns ordinary taps into drags.
+    click_max_ms: int = 1200
+    drag_move_px: float = 18.0       # movement while pinched that starts a drag
     double_click_ms: int = 420       # gap between two pinches to count as a double click
     scroll_gain: float = 3.2
     scroll_deadzone: float = 0.004

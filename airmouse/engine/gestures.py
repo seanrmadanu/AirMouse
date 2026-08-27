@@ -57,6 +57,13 @@ class PinchDetector:
     double-click window; a quick second tap is reported with ``count=2`` so the
     OS aggregates it into a real double click. That keeps single clicks
     instant instead of adding 400ms of latency to every one of them.
+
+    Tap and drag are told apart by *movement*, not by duration. Pinching in the
+    air is much slower than clicking a mouse - a deliberate tap easily runs past
+    half a second - so a time limit tight enough to catch drags turns ordinary
+    taps into drags. A drag is a pinch you move during; a tap is one you do not.
+    A long stationary pinch still arms a drag eventually, so press-then-drag
+    keeps working, but that fallback is generous enough to stay out of the way.
     """
 
     def __init__(
@@ -64,25 +71,31 @@ class PinchDetector:
         name: str = "pinch",
         on_below: float = 0.42,
         off_above: float = 0.58,
-        tap_max_s: float = 0.40,
+        tap_max_s: float = 1.20,
         double_gap_s: float = 0.42,
+        drag_move_px: float = 18.0,
     ):
         self.name = name
         self.on_below = on_below
         self.off_above = off_above
         self.tap_max_s = tap_max_s
         self.double_gap_s = double_gap_s
+        self.drag_move_px = drag_move_px
         self.closed = False
         self.holding = False
         self._closed_at = 0.0
         self._last_tap = -10.0
         self._tap_streak = 0
+        self.last_duration = 0.0
+        self.last_movement = 0.0
 
     def reset(self) -> None:
         self.closed = self.holding = False
         self._tap_streak = 0
 
-    def update(self, distance: float, t: float, eligible: bool = True) -> list[GestureEvent]:
+    def update(self, distance: float, t: float, eligible: bool = True,
+               movement: float = 0.0) -> list[GestureEvent]:
+        """``movement`` is how far the pointer has travelled since this pinch closed."""
         events: list[GestureEvent] = []
         if not eligible:
             if self.holding:
@@ -96,10 +109,12 @@ class PinchDetector:
         elif self.closed and distance > self.off_above:
             self.closed = False
             duration = t - self._closed_at
+            self.last_duration = duration
+            self.last_movement = movement
             if self.holding:
                 self.holding = False
                 events.append(GestureEvent(f"{self.name}:hold", "exit", t))
-            elif duration <= self.tap_max_s:
+            else:
                 if (t - self._last_tap) <= self.double_gap_s:
                     self._tap_streak = min(self._tap_streak + 1, 2)
                 else:
@@ -109,7 +124,11 @@ class PinchDetector:
                     f"{self.name}:tap", "fire", t,
                     {"count": self._tap_streak, "duration": duration},
                 ))
-        elif self.closed and not self.holding and (t - self._closed_at) > self.tap_max_s:
-            self.holding = True
-            events.append(GestureEvent(f"{self.name}:hold", "enter", t))
+        elif self.closed and not self.holding:
+            if movement >= self.drag_move_px or (t - self._closed_at) > self.tap_max_s:
+                self.holding = True
+                events.append(GestureEvent(
+                    f"{self.name}:hold", "enter", t,
+                    {"movement": movement, "duration": t - self._closed_at},
+                ))
         return events

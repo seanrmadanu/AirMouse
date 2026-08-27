@@ -69,9 +69,12 @@ class Engine:
         self.stabilizer = PoseStabilizer(g.pose_hold_ms / 1000.0)
         self.pinches = {
             name: PinchDetector(name, g.pinch_on, g.pinch_off,
-                                g.click_max_ms / 1000.0, g.double_click_ms / 1000.0)
+                                g.click_max_ms / 1000.0, g.double_click_ms / 1000.0,
+                                g.drag_move_px)
             for name in PINCH_CHANNELS
         }
+        #: Where the pointer sat when each pinch closed, to measure drag intent.
+        self._pinch_origin = {name: np.zeros(2) for name in PINCH_CHANNELS}
         self.sequences = SequenceMatcher(g.sequence_step_ms / 1000.0, g.sequence_window_ms / 1000.0)
         self.recorder: SequenceRecorder | None = None
 
@@ -110,6 +113,7 @@ class Engine:
             pd.on_below, pd.off_above = g.pinch_on, g.pinch_off
             pd.tap_max_s = g.click_max_ms / 1000.0
             pd.double_gap_s = g.double_click_ms / 1000.0
+            pd.drag_move_px = g.drag_move_px
         self.sequences.step_s = g.sequence_step_ms / 1000.0
         self.sequences.window_s = g.sequence_window_ms / 1000.0
         self.mapper.region = list(self.settings.pointer.region)
@@ -160,11 +164,16 @@ class Engine:
         match = self.classify(feat)
         events += self.stabilizer.update(match.name, t)
 
+        anchor = self.mapper.to_screen(float(feat.palm_center[0]), float(feat.palm_center[1]))
         for name, finger in PINCH_CHANNELS.items():
             # A closed fist also brings the thumb near the fingertips, so only
             # treat it as a pinch when that finger is reasonably straight.
             eligible = bool(feat.curls[finger] < 0.55)
-            events += self.pinches[name].update(float(feat.pinch[finger - 1]), t, eligible)
+            det = self.pinches[name]
+            if not det.closed:
+                self._pinch_origin[name] = anchor
+            moved = float(np.linalg.norm(anchor - self._pinch_origin[name]))
+            events += det.update(float(feat.pinch[finger - 1]), t, eligible, moved)
 
         for ev in events:
             if ev.kind == "enter" and ev.name.startswith("pose:"):

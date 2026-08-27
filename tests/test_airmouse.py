@@ -176,19 +176,47 @@ def test_gestures() -> None:
     t = 0.0
     got = []
 
-    def run(d, n):
+    def run(d, n, move=0.0):
         nonlocal t
         for _ in range(n):
             t += 1/30
-            got.extend(pd.update(d, t))
+            got.extend(pd.update(d, t, True, move))
 
     run(0.9, 3); run(0.1, 6); run(0.9, 3)
     run(0.1, 6); run(0.9, 3)
-    run(0.9, 20); run(0.1, 25); run(0.9, 3)
     taps = [e.detail.get("count") for e in got if e.name == "pinch:tap"]
-    holds = [e.kind for e in got if e.name == "pinch:hold"]
     check("tap then quick second tap reads as a double", taps == [1, 2], str(taps))
-    check("a long pinch becomes a hold", holds == ["enter", "exit"], str(holds))
+
+    # A slow, deliberate, stationary pinch must still be a click, not a drag.
+    pd2 = PinchDetector()
+    t2 = 0.0
+    slow = []
+    for d, n in ((0.9, 3), (0.1, 24), (0.9, 3)):
+        for _ in range(n):
+            t2 += 1/30
+            slow.extend(pd2.update(d, t2, True, 0.0))
+    kinds = [(e.name, e.kind) for e in slow]
+    check("a slow stationary pinch is still a click",
+          [k for k in kinds if k[0] == "pinch:tap"] and
+          not [k for k in kinds if k[0] == "pinch:hold"], str(kinds))
+
+    # Moving while pinched is what makes it a drag.
+    pd3 = PinchDetector()
+    t3 = 0.0
+    drag = []
+    for _ in range(3):
+        t3 += 1/30
+        drag.extend(pd3.update(0.9, t3, True, 0.0))
+    for i in range(10):
+        t3 += 1/30
+        drag.extend(pd3.update(0.1, t3, True, i * 6.0))
+    for _ in range(3):
+        t3 += 1/30
+        drag.extend(pd3.update(0.9, t3, True, 60.0))
+    holds = [e.kind for e in drag if e.name == "pinch:hold"]
+    check("moving while pinched becomes a drag", holds == ["enter", "exit"], str(holds))
+    check("a drag does not also fire a click",
+          not [e for e in drag if e.name == "pinch:tap"])
 
 
 def test_sequences() -> None:
@@ -329,12 +357,26 @@ def test_engine() -> None:
 
     cur.events.clear()
     hold("point", 0.4)
-    hold("pinch", 0.2); hold("point", 0.2)
-    hold("pinch", 0.2); hold("point", 0.4)
-    hold("pinch", 0.9); hold("point", 0.3)
+    hold("pinch", 0.2); hold("point", 0.2)          # a quick tap
+    hold("pinch", 0.2); hold("point", 0.4)          # a second soon after -> double
     presses = [(e.button, e.count) for e in cur.events if e.kind == "press"]
-    check("click, double click and drag all fire",
-          presses == [("left", 1), ("left", 1), ("left", 2), ("left", 1)], str(presses))
+    check("click and double click fire",
+          presses == [("left", 1), ("left", 1), ("left", 2)], str(presses))
+
+    # A slow, deliberate pinch is what a real user does, and must still click.
+    cur.events.clear()
+    hold("pinch", 0.8); hold("point", 0.3)
+    presses = [(e.button, e.count) for e in cur.events if e.kind == "press"]
+    check("a slow stationary pinch still clicks", presses == [("left", 1)], str(presses))
+
+    # Movement is what makes it a drag instead.
+    cur.events.clear()
+    drag_seen = False
+    for i in range(30):
+        t[0] += 1/30
+        eng.process(F.extract(S.pose("pinch", center=(0.45 + 0.006 * i, 0.45)), "Right"), t[0])
+        drag_seen = drag_seen or ("drag" in eng.status.modes and bool(cur.held_buttons))
+    check("moving while pinched starts a drag", drag_seen)
 
     st2 = Settings(); st2.control_enabled = True
     cur2 = Cursor(dry_run=True)
@@ -351,13 +393,13 @@ def test_engine() -> None:
     dy = sum(e.dy for e in cur2.events if e.kind == "scroll")
     check("hand down scrolls content down", dy > 0, f"dy={dy:+d}")
 
-    hold("pinch", 0.9)
-    dragging = "drag" in eng.status.modes and cur.held_buttons
+    held_mid_drag = bool(cur.held_buttons)
     for _ in range(5):
         t[0] += 1/30
         eng.process(None, t[0])
     check("losing the hand releases every held button",
-          dragging and not cur.held_buttons and not eng.status.modes)
+          held_mid_drag and not cur.held_buttons and not eng.status.modes,
+          f"held before={held_mid_drag}")
 
     eng.set_control(False)
     check("disarming releases everything", not cur.held_buttons and not eng.active_modes)
