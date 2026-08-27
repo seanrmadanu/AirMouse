@@ -92,6 +92,97 @@ def _run_headless(args) -> int:
     return 0
 
 
+def cmd_diag(args) -> int:
+    """Live readout of the values that decide whether a pinch becomes a click."""
+    from .runtime import Runtime
+    from .vision import poses as P
+
+    settings = Settings.load()
+    settings.control_enabled = False          # never touch the cursor while diagnosing
+    runtime = Runtime(settings, PoseLibrary.load(), BindingStore.load(), dry_run=True)
+    runtime.start()
+    if runtime.error:
+        print(runtime.error, file=sys.stderr)
+        return 1
+
+    g = settings.gestures
+    acc = permissions.check_accessibility()
+    print("AirMouse pinch diagnostic")
+    print("=" * 72)
+    print(f"A pinch becomes a click only when BOTH gates pass:")
+    print(f"  gate 1  thumb-index distance  <  {g.pinch_on:.2f}   (reopens above {g.pinch_off:.2f})")
+    print(f"  gate 2  index finger curl     <  0.55")
+    print(f"Accessibility: {'granted' if acc else 'NOT GRANTED - clicks would do nothing'}")
+    print("\nPinch your thumb and index together a few times, then press Ctrl-C.\n")
+
+    best_d, curl_at_best = 9.9, 0.0
+    min_curl_while_close = 9.9
+    taps = holds = 0
+    frames = closed_frames = elig_frames = 0
+    try:
+        while True:
+            time.sleep(0.05)
+            snap = runtime.snapshot()
+            feat = snap.status.features
+            if feat is None:
+                sys.stdout.write("\r  no hand in view" + " " * 50)
+                sys.stdout.flush()
+                continue
+            frames += 1
+            d = float(feat.pinch[0])
+            curl = float(feat.curls[1])
+            elig = curl < 0.55
+            elig_frames += elig
+            if d < best_d:
+                best_d, curl_at_best = d, curl
+            if d < g.pinch_on:
+                closed_frames += 1
+                min_curl_while_close = min(min_curl_while_close, curl)
+            det = runtime.engine.pinches["pinch"]
+            taps = sum(1 for x in runtime.engine.recent_actions if "click" in x.lower())
+            holds += 0
+            state = "CLOSED" if det.closed else ("HOLD" if det.holding else "open")
+            g1 = "PASS" if d < g.pinch_on else "fail"
+            g2 = "PASS" if elig else "FAIL"
+            sys.stdout.write(
+                f"\r  dist={d:5.2f} [{g1}]   curl={curl:5.2f} [{g2}]   "
+                f"{state:6s}  pose={snap.status.pose:<10s} clicks={taps:<3d}"
+            )
+            sys.stdout.flush()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        runtime.stop()
+
+    print("\n\n" + "=" * 72)
+    print("Summary")
+    print(f"  frames with a hand           : {frames}")
+    print(f"  closest thumb-index distance : {best_d:.3f}   (needs < {g.pinch_on:.2f})")
+    print(f"  index curl at that moment    : {curl_at_best:.3f}   (needs < 0.55)")
+    print(f"  frames passing gate 1        : {closed_frames}")
+    print(f"  frames passing gate 2        : {elig_frames}")
+    if closed_frames:
+        print(f"  lowest index curl while close: {min_curl_while_close:.3f}")
+    print()
+    if frames == 0:
+        print("  No hand was ever detected - the click path was never reached.")
+    elif best_d >= g.pinch_on:
+        print(f"  DIAGNOSIS: your pinch never got below {g.pinch_on:.2f}.")
+        print(f"  Raise the threshold to about {min(best_d + 0.10, 0.80):.2f}:")
+        print(f"    Settings page > Gesture timing > 'Pinch closes at'")
+    elif min_curl_while_close >= 0.55:
+        print("  DIAGNOSIS: the distance was fine, but your index finger curls past the")
+        print("  0.55 limit when you pinch, so it was read as a fist and ignored.")
+        print(f"  Your curl while pinching was {min_curl_while_close:.2f}.")
+    elif not acc:
+        print("  DIAGNOSIS: the pinch was detected correctly, but Accessibility is not")
+        print("  granted, so the click could not be delivered. Run 'airmouse doctor'.")
+    else:
+        print("  Both gates passed and the pinch was detected. If clicks still do not")
+        print("  land, check that you pressed 'Take control' in the app.")
+    return 0
+
+
 def cmd_reset(args) -> int:
     if args.what in ("bindings", "all"):
         store = BindingStore.load()
@@ -127,6 +218,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("doctor", help="check permissions and the model").set_defaults(func=cmd_doctor)
     sub.add_parser("list", help="show gestures and their actions").set_defaults(func=cmd_list)
+    sub.add_parser("diag", help="live readout of why a pinch is or is not clicking"
+                   ).set_defaults(func=cmd_diag)
 
     reset = sub.add_parser("reset", help="restore defaults")
     reset.add_argument("what", choices=["bindings", "poses", "settings", "all"])
