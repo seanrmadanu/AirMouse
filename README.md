@@ -40,7 +40,7 @@ The cursor follows your hand whenever it is visible. On top of that:
 |---|---|
 | Pinch thumb + index | Left click |
 | Pinch twice quickly | Double click |
-| Pinch and hold, then move | Drag |
+| Pinch, then move your hand | Drag |
 | Pinch thumb + middle | Right click |
 | Two fingers up, move hand | Scroll (page follows your hand) |
 | Fist | Park the cursor so you can reposition your hand |
@@ -49,6 +49,13 @@ The cursor follows your hand whenever it is visible. On top of that:
 The fist is worth learning first. It works like lifting a mouse off the desk:
 park the cursor, bring your hand back to a comfortable spot, open up, and carry
 on from where you left off.
+
+**Tap and drag are told apart by movement, not by time.** Pinching in the air is
+much slower than clicking a mouse — a deliberate tap easily runs past half a
+second — so a time limit tight enough to catch drags turns ordinary taps into
+drags instead. Pinch and release without moving and you get a click, however
+long you took. Pinch and move and you get a drag. Both thresholds are on the
+Settings page under Gesture timing.
 
 ## Recording your own
 
