@@ -45,8 +45,16 @@ class PointerController:
 
     # ---- lifecycle -------------------------------------------------------
     def reset(self) -> None:
+        """Full reset, including the clutch offset.
+
+        Distinct from `on_hand_lost`, which deliberately keeps the offset so a
+        hand that briefly leaves the frame comes back to the same mapping. A
+        reset happens when control is released, and carrying a large stale
+        offset across that would put the cursor somewhere unexpected on re-arm.
+        """
         self.filter.reset()
         self.deadzone.reset()
+        self.offset[:] = 0
         self._committed = None
         self._scroll_ref = None
         self._scroll_residue[:] = 0
