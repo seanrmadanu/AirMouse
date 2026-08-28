@@ -28,6 +28,34 @@ MODEL_URL = (
     "hand_landmarker/float16/1/hand_landmarker.task"
 )
 
+#: Bumped whenever a shipped default changes in a way that must reach existing
+#: installs. A saved config overrides code defaults key by key, so without this
+#: a tuning fix is silently cancelled by whatever the user already has on disk -
+#: the fix ships, and nothing changes for exactly the people who needed it.
+SETTINGS_VERSION = 2
+
+#: Per-version keys to drop when upgrading, so the new default takes effect.
+STALE_ON_UPGRADE: dict[int, dict[str, tuple[str, ...]]] = {
+    2: {"gestures": ("pinch_on", "pinch_off", "click_max_ms", "drag_move_px")},
+}
+
+
+def migrate(raw: dict, from_version: int) -> dict:
+    """Drop saved values that a newer version has deliberately re-tuned."""
+    out = {k: (dict(v) if isinstance(v, dict) else v) for k, v in raw.items()}
+    dropped: list[str] = []
+    for version in range(from_version + 1, SETTINGS_VERSION + 1):
+        for group, keys in STALE_ON_UPGRADE.get(version, {}).items():
+            section = out.get(group)
+            if not isinstance(section, dict):
+                continue
+            for key in keys:
+                if key in section:
+                    del section[key]
+                    dropped.append(f"{group}.{key}")
+    out["_migrated"] = dropped
+    return out
+
 
 def ensure_home() -> Path:
     HOME.mkdir(parents=True, exist_ok=True)
@@ -120,6 +148,7 @@ class Settings:
     gestures: GestureSettings = field(default_factory=GestureSettings)
     control_enabled: bool = False    # start paused; user arms it deliberately
     show_overlay: bool = True
+    version: int = SETTINGS_VERSION
 
     # ---- persistence -----------------------------------------------------
     @classmethod
@@ -136,6 +165,8 @@ class Settings:
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "Settings":
         s = cls()
+        raw = migrate(raw, int(raw.get("version", 1)))
+        s.migrated = raw.pop("_migrated", [])
         for f in fields(cls):
             if f.name not in raw:
                 continue
@@ -147,6 +178,7 @@ class Settings:
                         setattr(current, sub.name, value[sub.name])
             else:
                 setattr(s, f.name, value)
+        s.version = SETTINGS_VERSION
         return s
 
     def save(self, path: Path | None = None) -> None:
