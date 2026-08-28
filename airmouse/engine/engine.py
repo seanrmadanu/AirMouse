@@ -70,7 +70,7 @@ class Engine:
         self.pinches = {
             name: PinchDetector(name, g.pinch_on, g.pinch_off,
                                 g.click_max_ms / 1000.0, g.double_click_ms / 1000.0,
-                                g.drag_move_px)
+                                g.drag_move_hand)
             for name in PINCH_CHANNELS
         }
         #: Where the pointer sat when each pinch closed, to measure drag intent.
@@ -113,7 +113,7 @@ class Engine:
             pd.on_below, pd.off_above = g.pinch_on, g.pinch_off
             pd.tap_max_s = g.click_max_ms / 1000.0
             pd.double_gap_s = g.double_click_ms / 1000.0
-            pd.drag_move_px = g.drag_move_px
+            pd.drag_move = g.drag_move_hand
         self.sequences.step_s = g.sequence_step_ms / 1000.0
         self.sequences.window_s = g.sequence_window_ms / 1000.0
         self.mapper.region = list(self.settings.pointer.region)
@@ -164,7 +164,11 @@ class Engine:
         match = self.classify(feat)
         events += self.stabilizer.update(match.name, t)
 
-        anchor = self.mapper.to_screen(float(feat.palm_center[0]), float(feat.palm_center[1]))
+        # Measured in the camera's own units and divided by palm length, so the
+        # threshold means the same thing near or far from the lens - and is not
+        # swamped by the ~2600x amplification of the screen mapping.
+        anchor = np.array([float(feat.palm_center[0]), float(feat.palm_center[1])])
+        hand = max(float(feat.scale), 1e-6)
         for name, finger in PINCH_CHANNELS.items():
             # A closed fist also brings the thumb near the fingertips, so only
             # treat it as a pinch when that finger is reasonably straight.
@@ -172,7 +176,7 @@ class Engine:
             det = self.pinches[name]
             if not det.closed:
                 self._pinch_origin[name] = anchor
-            moved = float(np.linalg.norm(anchor - self._pinch_origin[name]))
+            moved = float(np.linalg.norm(anchor - self._pinch_origin[name])) / hand
             events += det.update(float(feat.pinch[finger - 1]), t, eligible, moved)
 
         for ev in events:

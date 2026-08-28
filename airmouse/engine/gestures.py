@@ -73,14 +73,14 @@ class PinchDetector:
         off_above: float = 0.58,
         tap_max_s: float = 1.20,
         double_gap_s: float = 0.42,
-        drag_move_px: float = 18.0,
+        drag_move: float = 0.40,
     ):
         self.name = name
         self.on_below = on_below
         self.off_above = off_above
         self.tap_max_s = tap_max_s
         self.double_gap_s = double_gap_s
-        self.drag_move_px = drag_move_px
+        self.drag_move = drag_move
         self.closed = False
         self.holding = False
         self._closed_at = 0.0
@@ -95,7 +95,7 @@ class PinchDetector:
 
     def update(self, distance: float, t: float, eligible: bool = True,
                movement: float = 0.0) -> list[GestureEvent]:
-        """``movement`` is how far the pointer has travelled since this pinch closed."""
+        """``movement`` is hand travel since this pinch closed, in palm lengths."""
         events: list[GestureEvent] = []
         if not eligible:
             if self.holding:
@@ -125,7 +125,7 @@ class PinchDetector:
                     {"count": self._tap_streak, "duration": duration},
                 ))
         elif self.closed and not self.holding:
-            if movement >= self.drag_move_px or (t - self._closed_at) > self.tap_max_s:
+            if movement >= self.drag_move or (t - self._closed_at) > self.tap_max_s:
                 self.holding = True
                 events.append(GestureEvent(
                     f"{self.name}:hold", "enter", t,

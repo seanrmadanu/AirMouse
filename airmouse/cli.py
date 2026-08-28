@@ -94,8 +94,9 @@ def _run_headless(args) -> int:
 
 def cmd_diag(args) -> int:
     """Live readout of the values that decide whether a pinch becomes a click."""
+    import numpy as np
+
     from .runtime import Runtime
-    from .vision import poses as P
 
     settings = Settings.load()
     settings.control_enabled = False          # never touch the cursor while diagnosing
@@ -117,15 +118,17 @@ def cmd_diag(args) -> int:
 
     best_d, curl_at_best = 9.9, 0.0
     min_curl_while_close = 9.9
-    taps = holds = 0
     frames = closed_frames = elig_frames = 0
+    pinches: list[tuple[float, float, str]] = []      # duration, peak movement, outcome
+    det = runtime.engine.pinches["pinch"]
+    was_closed, was_holding, peak_move = False, False, 0.0
     try:
         while True:
-            time.sleep(0.05)
+            time.sleep(0.03)
             snap = runtime.snapshot()
             feat = snap.status.features
             if feat is None:
-                sys.stdout.write("\r  no hand in view" + " " * 50)
+                sys.stdout.write("\r  no hand in view" + " " * 60)
                 sys.stdout.flush()
                 continue
             frames += 1
@@ -138,15 +141,27 @@ def cmd_diag(args) -> int:
             if d < g.pinch_on:
                 closed_frames += 1
                 min_curl_while_close = min(min_curl_while_close, curl)
-            det = runtime.engine.pinches["pinch"]
-            taps = sum(1 for x in runtime.engine.recent_actions if "click" in x.lower())
-            holds += 0
-            state = "CLOSED" if det.closed else ("HOLD" if det.holding else "open")
+
+            # Track each pinch from close to release, and why it ended as it did.
+            move = float(np.linalg.norm(
+                np.array([feat.palm_center[0], feat.palm_center[1]])
+                - runtime.engine._pinch_origin["pinch"])) / max(float(feat.scale), 1e-6)
+            if det.closed and not was_closed:
+                peak_move = 0.0
+            if det.closed:
+                peak_move = max(peak_move, move)
+            if was_closed and not det.closed:
+                outcome = "DRAG" if was_holding else "tap"
+                pinches.append((det.last_duration, peak_move, outcome))
+            was_closed, was_holding = det.closed, det.holding
+
+            state = "HOLD" if det.holding else ("CLOSED" if det.closed else "open")
             g1 = "PASS" if d < g.pinch_on else "fail"
             g2 = "PASS" if elig else "FAIL"
             sys.stdout.write(
-                f"\r  dist={d:5.2f} [{g1}]   curl={curl:5.2f} [{g2}]   "
-                f"{state:6s}  pose={snap.status.pose:<10s} clicks={taps:<3d}"
+                f"\r  dist={d:5.2f}[{g1}] curl={curl:5.2f}[{g2}] move={move:5.2f}"
+                f"/{g.drag_move_hand:.2f}  {state:6s}  taps={sum(1 for p in pinches if p[2]=='tap'):<3d}"
+                f"drags={sum(1 for p in pinches if p[2]=='DRAG'):<3d}"
             )
             sys.stdout.flush()
     except KeyboardInterrupt:
@@ -164,6 +179,15 @@ def cmd_diag(args) -> int:
     if closed_frames:
         print(f"  lowest index curl while close: {min_curl_while_close:.3f}")
     print()
+    if pinches:
+        print("  each pinch (duration / peak hand travel / outcome):")
+        for i, (dur, mv, out) in enumerate(pinches[-12:], 1):
+            why = "" if out == "tap" else (
+                "  <- moved too far" if mv >= g.drag_move_hand else "  <- held too long")
+            print(f"    {i:2d}.  {dur:5.2f}s   {mv:5.2f} hands   {out}{why}")
+        taps = sum(1 for p in pinches if p[2] == "tap")
+        print(f"\n  {taps} tap(s), {len(pinches)-taps} drag(s) out of {len(pinches)} pinches")
+        print()
     if frames == 0:
         print("  No hand was ever detected - the click path was never reached.")
     elif best_d >= g.pinch_on:
@@ -174,6 +198,16 @@ def cmd_diag(args) -> int:
         print("  DIAGNOSIS: the distance was fine, but your index finger curls past the")
         print("  0.55 limit when you pinch, so it was read as a fist and ignored.")
         print(f"  Your curl while pinching was {min_curl_while_close:.2f}.")
+    elif pinches and all(p[2] == "DRAG" for p in pinches):
+        moved = [p[1] for p in pinches]
+        print("  DIAGNOSIS: every pinch became a drag, so no click was ever sent.")
+        if max(moved) >= g.drag_move_hand:
+            print(f"  Your hand travelled up to {max(moved):.2f} palm lengths while pinched,")
+            print(f"  past the {g.drag_move_hand:.2f} limit. Raise 'Move to start a drag' to")
+            print(f"  about {max(moved) + 0.25:.2f} on the Settings page.")
+        else:
+            print(f"  They were held longer than {g.click_max_ms} ms. Raise 'Or hold still")
+            print("  this long' on the Settings page.")
     elif not acc:
         print("  DIAGNOSIS: the pinch was detected correctly, but Accessibility is not")
         print("  granted, so the click could not be delivered. Run 'airmouse doctor'.")

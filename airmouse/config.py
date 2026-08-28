@@ -92,7 +92,11 @@ class GestureSettings:
     # held still: generous, because pinching in the air is far slower than
     # clicking a mouse and a tight limit turns ordinary taps into drags.
     click_max_ms: int = 1200
-    drag_move_px: float = 18.0       # movement while pinched that starts a drag
+    # Hand travel that turns a pinch into a drag, measured in palm lengths so it
+    # is independent of how far you sit from the camera. Screen pixels are a
+    # terrible unit here: the camera-to-screen mapping amplifies by ~2600x, which
+    # puts any sane pixel threshold down among the landmark noise.
+    drag_move_hand: float = 0.40
     double_click_ms: int = 420       # gap between two pinches to count as a double click
     scroll_gain: float = 3.2
     scroll_deadzone: float = 0.004

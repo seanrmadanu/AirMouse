@@ -500,10 +500,11 @@ class SettingsPage(Page):
         theme.Slider(ti, "Pinch closes at", 0.15, 0.7, s.gestures.pinch_on,
                      self._set("gestures", "pinch_on"), "{:.2f}",
                      hint="Smaller means your fingers must touch more definitely.").pack(fill="x", pady=6)
-        theme.Slider(ti, "Move to start a drag", 5, 60, s.gestures.drag_move_px,
-                     self._set("gestures", "drag_move_px"), "{:.0f} px", resolution=1,
-                     hint="Move your hand this far while pinched and it becomes a drag "
-                          "instead of a click. Lower starts drags more eagerly.").pack(fill="x", pady=6)
+        theme.Slider(ti, "Move to start a drag", 0.1, 1.5, s.gestures.drag_move_hand,
+                     self._set("gestures", "drag_move_hand"), "{:.2f} hands", resolution=0.05,
+                     hint="Hand travel that turns a pinch into a drag, measured in palm "
+                          "lengths so it works the same near or far from the camera. "
+                          "Lower starts drags more eagerly.").pack(fill="x", pady=6)
         theme.Slider(ti, "Or hold still this long", 300, 3000, s.gestures.click_max_ms,
                      self._set("gestures", "click_max_ms"), "{:.0f} ms", resolution=50,
                      hint="A pinch held still longer than this arms a drag anyway. Raise it "

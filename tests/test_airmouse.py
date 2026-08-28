@@ -209,10 +209,10 @@ def test_gestures() -> None:
         drag.extend(pd3.update(0.9, t3, True, 0.0))
     for i in range(10):
         t3 += 1/30
-        drag.extend(pd3.update(0.1, t3, True, i * 6.0))
+        drag.extend(pd3.update(0.1, t3, True, i * 0.12))
     for _ in range(3):
         t3 += 1/30
-        drag.extend(pd3.update(0.9, t3, True, 60.0))
+        drag.extend(pd3.update(0.9, t3, True, 1.2))
     holds = [e.kind for e in drag if e.name == "pinch:hold"]
     check("moving while pinched becomes a drag", holds == ["enter", "exit"], str(holds))
     check("a drag does not also fire a click",
