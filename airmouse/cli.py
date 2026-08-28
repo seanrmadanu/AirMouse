@@ -217,6 +217,82 @@ def cmd_diag(args) -> int:
     return 0
 
 
+def cmd_calibrate(args) -> int:
+    """Measure this user's open and pinched hand, and set the thresholds from it."""
+    import numpy as np
+
+    from .runtime import Runtime
+
+    settings = Settings.load()
+    settings.control_enabled = False
+    runtime = Runtime(settings, PoseLibrary.load(), BindingStore.load(), dry_run=True)
+    runtime.start()
+    if runtime.error:
+        print(runtime.error, file=sys.stderr)
+        return 1
+
+    def sample(prompt: str, seconds: float = 4.0) -> list[float]:
+        print(f"\n{prompt}")
+        for n in (3, 2, 1):
+            print(f"   {n}...", end="\r", flush=True)
+            time.sleep(1.0)
+        got: list[float] = []
+        end = time.time() + seconds
+        while time.time() < end:
+            time.sleep(0.03)
+            feat = runtime.snapshot().status.features
+            if feat is not None:
+                got.append(float(feat.pinch[0]))
+            left = end - time.time()
+            print(f"   measuring... {left:3.1f}s   {len(got)} samples   ", end="\r", flush=True)
+        print(" " * 60, end="\r")
+        return got
+
+    print("AirMouse pinch calibration")
+    print("=" * 64)
+    print("Two short measurements of your own hand. Keep it in view throughout.")
+    try:
+        rest = sample("1/2  Hold your hand OPEN, thumb and index clearly apart.")
+        pinched = sample("2/2  Now PINCH thumb and index firmly together and hold.")
+    except KeyboardInterrupt:
+        runtime.stop()
+        print("\nCancelled.")
+        return 1
+    finally:
+        runtime.stop()
+
+    if len(rest) < 20 or len(pinched) < 20:
+        print("\nNot enough samples - was your hand in view the whole time?")
+        print(f"  open: {len(rest)} samples, pinched: {len(pinched)} samples")
+        return 1
+
+    open_lo = float(np.percentile(rest, 5))        # closest the open hand ever got
+    pinch_hi = float(np.percentile(pinched, 95))   # widest the real pinch ever got
+    print("\n" + "=" * 64)
+    print(f"  open hand   : median {np.median(rest):.3f}, closest {open_lo:.3f}")
+    print(f"  pinched     : median {np.median(pinched):.3f}, widest  {pinch_hi:.3f}")
+
+    gap = open_lo - pinch_hi
+    if gap <= 0.04:
+        print("\n  These overlap, so no threshold can separate them reliably.")
+        print("  Try again: open the hand wider, and touch the fingertips fully when")
+        print("  pinching. Keep your palm facing the camera in both.")
+        return 1
+
+    on = pinch_hi + gap * 0.35
+    off = pinch_hi + gap * 0.70
+    settings.gestures.pinch_on = round(on, 3)
+    settings.gestures.pinch_off = round(off, 3)
+    settings.save()
+    quality = "comfortable" if gap > 0.12 else "workable, but a firmer pinch would help"
+    print(f"\n  separation  : {gap:.3f}  ({quality})")
+    print(f"\n  close below : {settings.gestures.pinch_on}")
+    print(f"  reopen above: {settings.gestures.pinch_off}")
+    print(f"\n  Saved to {config.CONFIG_PATH}")
+    print("  Restart AirMouse to pick them up.")
+    return 0
+
+
 def cmd_reset(args) -> int:
     if args.what in ("bindings", "all"):
         store = BindingStore.load()
@@ -254,6 +330,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("list", help="show gestures and their actions").set_defaults(func=cmd_list)
     sub.add_parser("diag", help="live readout of why a pinch is or is not clicking"
                    ).set_defaults(func=cmd_diag)
+    sub.add_parser("calibrate", help="measure your hand and set the pinch thresholds"
+                   ).set_defaults(func=cmd_calibrate)
 
     reset = sub.add_parser("reset", help="restore defaults")
     reset.add_argument("what", choices=["bindings", "poses", "settings", "all"])
