@@ -83,7 +83,7 @@ def rule_scores(feat: F.HandFeatures) -> dict[str, float]:
     return out
 
 
-def is_pinching(feat: F.HandFeatures, finger: int = 1, threshold: float = 0.42) -> bool:
+def is_pinching(feat: F.HandFeatures, finger: int = 1, threshold: float = 0.18) -> bool:
     """True when the thumb tip meets fingertip ``finger`` (1=index .. 4=pinky).
 
     A closed fist also brings the thumb near the fingertips, so the finger must
@@ -96,7 +96,7 @@ def is_pinching(feat: F.HandFeatures, finger: int = 1, threshold: float = 0.42) 
 
 def classify(
     feat: F.HandFeatures,
-    pinch_threshold: float = 0.42,
+    pinch_threshold: float = 0.18,
     min_confidence: float = 0.55,
 ) -> PoseMatch:
     """Best built-in shape for this hand, or ``none`` when nothing fits."""

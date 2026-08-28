@@ -86,8 +86,13 @@ class PointerSettings:
 @dataclass
 class GestureSettings:
     pose_hold_ms: int = 120          # a pose must be stable this long to count as "held"
-    pinch_on: float = 0.42           # normalised thumb-index distance to close a pinch
-    pinch_off: float = 0.58          # hysteresis: distance to reopen it
+    # Thumb-to-fingertip distance in palm lengths. These must sit well below a
+    # closed fist (~0.40) and below a merely fingers-near-each-other hand (~0.35),
+    # or the pinch latches closed on a shape that is not a pinch and never
+    # reopens - which silently kills every tap. Run `airmouse calibrate` to set
+    # these from your own hand.
+    pinch_on: float = 0.18           # close the pinch below this
+    pinch_off: float = 0.30          # hysteresis: reopen above this
     # A drag is a pinch you move during. This is only the fallback for a pinch
     # held still: generous, because pinching in the air is far slower than
     # clicking a mouse and a tight limit turns ordinary taps into drags.
