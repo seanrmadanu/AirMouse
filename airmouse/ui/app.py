@@ -5,17 +5,18 @@ import tkinter as tk
 
 from .. import config
 from ..config import Settings
+from ..control.targets import SnapTarget
 from ..engine.bindings import BindingStore
 from ..runtime import Runtime
 from ..vision.library import PoseLibrary
 from . import theme
-from .pages import GesturesPage, HelpPage, HomePage, SettingsPage
+from .pages import GesturesPage, HelpPage, HomePage, ScrollFrame, SettingsPage
 
 NAV = [
     ("home", "Home"),
     ("gestures", "Gestures"),
     ("settings", "Settings"),
-    ("help", "Setup"),
+    ("help", "Help"),
 ]
 REFRESH_MS = 33
 SAVE_DEBOUNCE_MS = 600
@@ -25,6 +26,7 @@ class AirMouseApp(tk.Tk):
     def __init__(self, dry_run: bool = False):
         super().__init__()
         theme.available_font(self)
+        theme.configure_controls(self)
         self.title("AirMouse")
         self.configure(bg=theme.BG)
         self.geometry("1080x760")
@@ -39,6 +41,13 @@ class AirMouseApp(tk.Tk):
 
         self._save_job = None
         self._build()
+        self.bind("<MouseWheel>", ScrollFrame.handle_wheel, add="+")
+        if self.tk.call("info", "commands", "::tk::PreciseScrollDeltas"):
+            command = self.register(self._trackpad_scroll)
+            self.tk.call("bind", self._w, "<TouchpadScroll>", f"{command} %X %Y %D")
+        if self.tk.call("tk", "windowingsystem") == "x11":
+            for event in ("<Button-4>", "<Button-5>"):
+                self.bind(event, ScrollFrame.handle_wheel, add="+")
         self.protocol("WM_DELETE_WINDOW", self.quit_app)
         self.bind_all("<Escape>", lambda _e: self.set_control(False))
 
@@ -46,41 +55,44 @@ class AirMouseApp(tk.Tk):
         self.after(REFRESH_MS, self._tick)
 
     # ---- layout ----------------------------------------------------------
+    def _trackpad_scroll(self, x, y, packed_delta):
+        pane = ScrollFrame.under_pointer(self, int(x), int(y))
+        if pane is not None and pane.canvas.yview() != (0.0, 1.0):
+            _, dy = self.tk.splitlist(self.tk.call("tk::PreciseScrollDeltas", packed_delta))
+            pane.canvas.yview_scroll(-int(dy), "units")
+
     def _build(self) -> None:
-        rail = tk.Frame(self, bg=theme.PANEL, width=176)
-        rail.pack(side="left", fill="y")
-        rail.pack_propagate(False)
+        header = tk.Frame(self, bg=theme.BG, padx=24, pady=10)
+        header.pack(fill="x")
+        tk.Label(header, text="AirMouse", bg=theme.BG, fg=theme.TEXT,
+                 font=theme.font(18, "bold")).pack(side="left", padx=(0, 20))
 
-        brand = tk.Frame(rail, bg=theme.PANEL)
-        brand.pack(fill="x", pady=(22, 18), padx=18)
-        tk.Label(brand, text="AirMouse", bg=theme.PANEL, fg=theme.TEXT,
-                 font=theme.font(17, "bold")).pack(anchor="w")
-        tk.Label(brand, text="hand control", bg=theme.PANEL, fg=theme.FAINT,
-                 font=theme.font(10)).pack(anchor="w")
-
-        self._nav_buttons: dict[str, tk.Label] = {}
+        self._nav_buttons: dict[str, theme.NavItem] = {}
         for key, label in NAV:
-            item = tk.Label(rail, text=label, bg=theme.PANEL, fg=theme.MUTED,
-                            font=theme.font(13), anchor="w", padx=18, pady=9,
-                            cursor="pointinghand")
-            item.pack(fill="x")
-            item.bind("<Button-1>", lambda _e, k=key: self.show(k))
+            item = theme.NavItem(header, label, lambda k=key: self.show(k), bg=theme.BG)
+            item.pack(side="left", padx=(0, 3))
             self._nav_buttons[key] = item
 
-        foot = tk.Frame(rail, bg=theme.PANEL)
-        foot.pack(side="bottom", fill="x", pady=16, padx=14)
-        self.state_dot = tk.Label(foot, text="idle", bg=theme.PANEL, fg=theme.FAINT,
-                                  font=theme.font(11, "bold"))
-        self.state_dot.pack(anchor="w")
-        tk.Label(foot, text="Esc releases control", bg=theme.PANEL, fg=theme.FAINT,
-                 font=theme.font(9)).pack(anchor="w")
+        self.arm_btn = theme.FlatButton(header, "Take control", self.toggle_control,
+                                        kind="primary", width=15)
+        self.arm_btn.pack(side="right")
+        self._control_state = False
+        status = tk.Frame(header, bg=theme.BG)
+        status.pack(side="right", padx=(12, 12))
+        self.state_dot = tk.Label(status, text="Watching", bg=theme.BG, fg=theme.MUTED,
+                                  anchor="e", font=theme.font(11, "bold"))
+        self.state_dot.pack(fill="x")
+        self.control_detail = tk.Label(status, text="", bg=theme.BG, fg=theme.FAINT,
+                                       anchor="e", font=theme.font(10), width=25)
+        self.control_detail.pack(fill="x")
+        tk.Frame(self, bg=theme.BORDER, height=1).pack(fill="x")
 
         outer = tk.Frame(self, bg=theme.BG)
-        outer.pack(side="left", fill="both", expand=True)
-        self.banner = tk.Label(outer, text="", bg=theme.WARN, fg="#20160a",
-                               font=theme.font(11, "bold"), anchor="w", padx=14, pady=7,
+        outer.pack(fill="both", expand=True)
+        self.banner = tk.Label(outer, text="", bg=theme.PANEL_HI, fg=theme.TEXT,
+                               font=theme.font(11, "bold"), anchor="w", padx=24, pady=8,
                                wraplength=860, justify="left")
-        self.content = tk.Frame(outer, bg=theme.BG, padx=22, pady=20)
+        self.content = tk.Frame(outer, bg=theme.BG, padx=24, pady=16)
         self.content.pack(fill="both", expand=True)
 
         self.pages = {
@@ -96,13 +108,15 @@ class AirMouseApp(tk.Tk):
         for page in self.pages.values():
             page.pack_forget()
         for k, item in self._nav_buttons.items():
-            active = k == key
-            item.configure(bg=theme.PANEL_HI if active else theme.PANEL,
-                           fg=theme.TEXT if active else theme.MUTED)
+            item.set_selected(k == key)
         self.current = key
         page = self.pages[key]
         page.pack(fill="both", expand=True)
         page.on_show()
+
+    def open_settings(self, section: str) -> None:
+        self.pages["settings"].section = section
+        self.show("settings")
 
     def set_banner(self, text: str, kind: str = "warn") -> None:
         if not text:
@@ -110,8 +124,8 @@ class AirMouseApp(tk.Tk):
             return
         self.banner.configure(
             text=text,
-            bg=theme.WARN if kind == "warn" else theme.BAD,
-            fg="#20160a" if kind == "warn" else "#2a0f0f",
+            bg=theme.PANEL_HI,
+            fg=theme.MUTED if kind == "warn" else theme.TEXT,
         )
         self.banner.pack(fill="x", before=self.content)
 
@@ -120,7 +134,7 @@ class AirMouseApp(tk.Tk):
         self.runtime.start()
         if self.runtime.error:
             self.set_banner(self.runtime.error, "bad")
-            self.show("help")
+            self.open_settings("permissions")
 
     def restart_runtime(self) -> None:
         self.set_banner("")
@@ -137,8 +151,8 @@ class AirMouseApp(tk.Tk):
             if not permissions.check_accessibility():
                 self.set_banner(
                     "AirMouse needs Accessibility permission before it can move the cursor. "
-                    "Open the Setup page to grant it, then relaunch.", "bad")
-                self.show("help")
+                    "Grant it in Settings > Permissions, then relaunch.", "bad")
+                self.open_settings("permissions")
                 return
             if not self.runtime.started:
                 self.set_banner("The camera is not running, so there is nothing to track.", "bad")
@@ -177,9 +191,41 @@ class AirMouseApp(tk.Tk):
             except tk.TclError:
                 pass
         on = self.settings.control_enabled
-        self.state_dot.configure(text="in control" if on else "watching",
+        if on != self._control_state:
+            self._control_state = on
+            self.arm_btn.set_text("Release control" if on else "Take control")
+            self.arm_btn.set_kind("danger" if on else "primary")
+        self.state_dot.configure(text=snap.status.control_state if on else "Watching",
                                  fg=theme.GOOD if on else theme.FAINT)
+        self._update_snap_targets(snap.status.snap_target if on else None, on)
+        detail = snap.status.note
+        if not detail and on and snap.status.snap_target is not None:
+            detail = f"Snapped to {snap.status.snap_target.label}"
+        if snap.status.control_state == "Scrolling":
+            x, y = self.winfo_pointerxy()
+            target = self.winfo_containing(x, y)
+            if target is not None and target.winfo_toplevel() == self:
+                pane = ScrollFrame.under_pointer(self, x, y)
+                if pane is None or pane.canvas.yview() == (0.0, 1.0):
+                    detail = "Nothing to scroll here"
+                elif not detail:
+                    detail = "Over scrollable content"
+        self.control_detail.configure(text=detail or ("Esc releases control" if on else ""))
         self.after(REFRESH_MS, self._tick)
+
+    def _update_snap_targets(self, selected: SnapTarget | None, control_on: bool) -> None:
+        targets = []
+        focused = self.focus_displayof() if control_on else None
+        for key, widget in self._nav_buttons.items():
+            selected_here = selected is not None and selected.key == key
+            widget.set_snapped(selected_here)
+            if focused is not None and focused.winfo_toplevel() == self and widget.winfo_viewable():
+                x = widget.winfo_rootx()
+                y = widget.winfo_rooty()
+                targets.append(SnapTarget(str(widget.cget("text")), (
+                    x, y, x + widget.winfo_width(), y + widget.winfo_height(),
+                ), key))
+        self.runtime.engine.pointer.snap.local_targets = tuple(targets)
 
     # ---- shutdown --------------------------------------------------------
     def quit_app(self) -> None:

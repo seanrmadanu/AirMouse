@@ -83,20 +83,22 @@ def rule_scores(feat: F.HandFeatures) -> dict[str, float]:
     return out
 
 
-def is_pinching(feat: F.HandFeatures, finger: int = 1, threshold: float = 0.18) -> bool:
-    """True when the thumb tip meets fingertip ``finger`` (1=index .. 4=pinky).
+def pinch_eligible(feat: F.HandFeatures, finger: int) -> bool:
+    # A curved index can touch the thumb with the other fingers still extended.
+    if finger == 1 and any(feat.extended[2:]):
+        return True
+    return bool(feat.curls[finger] < 0.55)
 
-    A closed fist also brings the thumb near the fingertips, so the finger must
-    be reasonably straight for this to count as a deliberate pinch.
-    """
+
+def is_pinching(feat: F.HandFeatures, finger: int = 1, threshold: float = 0.26) -> bool:
     if not (1 <= finger <= 4):
         raise ValueError("finger must be 1..4")
-    return bool(feat.pinch[finger - 1] < threshold and feat.curls[finger] < 0.55)
+    return bool(feat.pinch[finger - 1] < threshold and pinch_eligible(feat, finger))
 
 
 def classify(
     feat: F.HandFeatures,
-    pinch_threshold: float = 0.18,
+    pinch_threshold: float = 0.26,
     min_confidence: float = 0.55,
 ) -> PoseMatch:
     """Best built-in shape for this hand, or ``none`` when nothing fits."""

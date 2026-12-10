@@ -75,9 +75,9 @@ def _run_headless(args) -> int:
             time.sleep(0.1)
             snap = runtime.snapshot()
             s = snap.status
-            pose = s.pose_label or ("-" if s.tracking else "no hand")
-            modes = ("  [" + " ".join(s.modes) + "]") if s.modes else ""
-            recent = s.recent[-1] if s.recent else ""
+            pose = s.control_state
+            modes = s.pose_label if not s.modes else ""
+            recent = s.note
             sys.stdout.write(
                 f"\r{snap.fps:5.1f} fps  {pose:<18s}{modes:<22s} {recent[:34]:<34s}"
             )
@@ -112,7 +112,7 @@ def cmd_diag(args) -> int:
     print("=" * 72)
     print(f"A pinch becomes a click only when BOTH gates pass:")
     print(f"  gate 1  thumb-index distance  <  {g.pinch_on:.2f}   (reopens above {g.pinch_off:.2f})")
-    print(f"  gate 2  index finger curl     <  0.55")
+    print("  gate 2  index reasonably straight or another finger extended")
     print(f"Accessibility: {'granted' if acc else 'NOT GRANTED - clicks would do nothing'}")
     print("\nPinch your thumb and index together a few times, then press Ctrl-C.\n")
 
@@ -134,7 +134,8 @@ def cmd_diag(args) -> int:
             frames += 1
             d = float(feat.pinch[0])
             curl = float(feat.curls[1])
-            elig = curl < 0.55
+            from .vision.poses import pinch_eligible
+            elig = pinch_eligible(feat, 1)
             elig_frames += elig
             if d < best_d:
                 best_d, curl_at_best = d, curl
@@ -173,7 +174,7 @@ def cmd_diag(args) -> int:
     print("Summary")
     print(f"  frames with a hand           : {frames}")
     print(f"  closest thumb-index distance : {best_d:.3f}   (needs < {g.pinch_on:.2f})")
-    print(f"  index curl at that moment    : {curl_at_best:.3f}   (needs < 0.55)")
+    print(f"  index curl at that moment    : {curl_at_best:.3f}   (also accepted with another finger extended)")
     print(f"  frames passing gate 1        : {closed_frames}")
     print(f"  frames passing gate 2        : {elig_frames}")
     if closed_frames:
@@ -194,7 +195,7 @@ def cmd_diag(args) -> int:
         print(f"  DIAGNOSIS: your pinch never got below {g.pinch_on:.2f}.")
         print(f"  Raise the threshold to about {min(best_d + 0.10, 0.80):.2f}:")
         print(f"    Settings page > Gesture timing > 'Pinch closes at'")
-    elif min_curl_while_close >= 0.55:
+    elif closed_frames and not elig_frames:
         print("  DIAGNOSIS: the distance was fine, but your index finger curls past the")
         print("  0.55 limit when you pinch, so it was read as a fist and ignored.")
         print(f"  Your curl while pinching was {min_curl_while_close:.2f}.")
@@ -283,6 +284,7 @@ def cmd_calibrate(args) -> int:
     off = pinch_hi + gap * 0.70
     settings.gestures.pinch_on = round(on, 3)
     settings.gestures.pinch_off = round(off, 3)
+    settings.gestures.pinch_zero = round(pinch_hi, 3)
     settings.save()
     quality = "comfortable" if gap > 0.12 else "workable, but a firmer pinch would help"
     print(f"\n  separation  : {gap:.3f}  ({quality})")

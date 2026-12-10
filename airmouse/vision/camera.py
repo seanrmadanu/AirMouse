@@ -19,7 +19,7 @@ class CameraError(RuntimeError):
 #: settled through AVFoundation before any capture object is created.
 NOT_AUTHORIZED = (
     "AirMouse does not have camera access yet.\n"
-    "Open the Setup page to grant it, or enable {who} under\n"
+    "Grant it in Settings > Permissions, or enable {who} under\n"
     "System Settings > Privacy & Security > Camera, then relaunch."
 )
 

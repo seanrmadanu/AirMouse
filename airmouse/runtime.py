@@ -11,6 +11,7 @@ from .config import Settings
 from .control.cursor import Cursor
 from .control.keyboard import Keyboard
 from .control.screen import ScreenMapper
+from .control.targets import DesktopTargets
 from .engine.bindings import BindingStore
 from .engine.engine import Engine, EngineStatus
 from .vision.camera import Camera, CameraError
@@ -45,6 +46,11 @@ class Runtime:
         self.keyboard = Keyboard(dry_run=dry_run)
         self.mapper = ScreenMapper(settings.pointer.region)
         self.engine = Engine(settings, library, bindings, self.cursor, self.keyboard, self.mapper)
+
+        if not dry_run:
+            desktop = DesktopTargets()
+            self.engine.pointer.snap.desktop = desktop
+            self.engine.window_title_bar = desktop.title_bar
 
         self.camera: Camera | None = None
         self.tracker: HandTracker | None = None

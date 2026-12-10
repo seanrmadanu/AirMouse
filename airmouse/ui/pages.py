@@ -1,9 +1,11 @@
-"""The four screens of the AirMouse window."""
+"""The four screens of the AirMouse window: Home, Gestures, Settings and Help."""
 from __future__ import annotations
 
 import tkinter as tk
+from tkinter import messagebox, ttk
 
 from .. import permissions
+from ..config import CameraSettings, GestureSettings, PointerSettings
 from ..engine.actions import Action
 from ..engine.bindings import Binding, Trigger
 from ..vision import poses as P
@@ -47,12 +49,15 @@ class ScrollFrame(tk.Frame):
     def __init__(self, parent, bg: str = theme.BG, **kw):
         super().__init__(parent, bg=bg, **kw)
         self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0, bd=0)
+        bar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview,
+                            style="Air.Vertical.TScrollbar")
+        bar.pack(side="right", fill="y")
+        self.canvas.configure(yscrollcommand=bar.set, yscrollincrement=1)
         self.canvas.pack(side="left", fill="both", expand=True)
         self.inner = tk.Frame(self.canvas, bg=bg)
         self._win = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
         self.inner.bind("<Configure>", self._resize)
         self.canvas.bind("<Configure>", self._stretch)
-        self.canvas.bind_all("<MouseWheel>", self._wheel)
 
     def _resize(self, _e=None):
         self.canvas.configure(scrollregion=self.canvas.bbox("all"))
@@ -60,12 +65,26 @@ class ScrollFrame(tk.Frame):
     def _stretch(self, e):
         self.canvas.itemconfigure(self._win, width=e.width)
 
-    def _wheel(self, e):
-        try:
-            if self.canvas.winfo_ismapped():
-                self.canvas.yview_scroll(-1 * int(e.delta), "units")
-        except tk.TclError:
-            pass
+    @staticmethod
+    def under_pointer(widget, x, y):
+        widget = widget.winfo_containing(x, y)
+        while widget is not None and not isinstance(widget, ScrollFrame):
+            widget = widget.master
+        return widget
+
+    @staticmethod
+    def handle_wheel(event):
+        widget = ScrollFrame.under_pointer(event.widget, event.x_root, event.y_root)
+        if widget is None or widget.canvas.yview() == (0.0, 1.0):
+            return
+        if event.num in (4, 5):
+            units = -3 if event.num == 4 else 3
+        elif widget.tk.call("tk", "windowingsystem") == "win32":
+            units = -int(event.delta / 120) * 3
+        else:
+            units = -event.delta
+        widget.canvas.yview_scroll(12 * units, "units")
+        return "break"
 
 
 class Page(tk.Frame):
@@ -82,43 +101,88 @@ class Page(tk.Frame):
 
 # ---------------------------------------------------------------------------
 
+class PinchControls(tk.Frame):
+    """Shared pinch sliders for the camera view and Click & drag settings."""
+
+    def __init__(self, parent, app, *, compact: bool = False):
+        super().__init__(parent, bg=theme.PANEL)
+        self.app = app
+        specs = (
+            ("pinch_on", "Close below", 0.15, 0.65,
+             "Higher values accept a wider pinch."),
+            ("pinch_off", "Release above", 0.16, 0.85,
+             "A recognized pinch clicks as your fingers open past this point."),
+            ("pinch_zero", "Gap zero point", 0.0, 0.55,
+             "Set this to the measured touch gap so touching fingers read 0.00 in the preview."),
+        )
+        self.sliders: dict[str, theme.Slider] = {}
+        for column, (field, label, lo, hi, hint) in enumerate(specs):
+            slider = theme.Slider(
+                self, label, lo, hi, getattr(app.settings.gestures, field),
+                lambda value, key=field: self._set(key, value),
+                hint="" if compact else hint,
+            )
+            self.sliders[field] = slider
+            if compact:
+                slider.scale.configure(length=105)
+                slider.grid(row=0, column=column, sticky="ew", padx=7, pady=6)
+                self.columnconfigure(column, weight=1, uniform="pinch")
+            else:
+                slider.pack(fill="x", pady=6)
+
+    def refresh(self) -> None:
+        for field, slider in self.sliders.items():
+            slider.set_value(getattr(self.app.settings.gestures, field))
+
+    def _set(self, field: str, value: float) -> None:
+        gestures = self.app.settings.gestures
+        setattr(gestures, field, round(value, 3))
+        release = round(max(gestures.pinch_off, gestures.pinch_on + 0.01), 3)
+        if gestures.pinch_off != release:
+            gestures.pinch_off = release
+            self.sliders["pinch_off"].set_value(release)
+        self.app.settings_changed()
+
+
 class HomePage(Page):
-    """Live view, the arm switch, and a cheat sheet that lights up as you move."""
+    """Live camera, pinch controls, and gesture feedback."""
 
     def __init__(self, app):
         super().__init__(app)
         left = tk.Frame(self, bg=theme.BG)
         left.pack(side="left", fill="both", expand=True, padx=(0, 16))
+        left.columnconfigure(0, weight=1)
+        left.rowconfigure(1, weight=1)
 
-        self.preview = CameraPreview(left, 560, 420)
-        self.preview.pack()
+        camera_head = tk.Frame(left, bg=theme.BG)
+        camera_head.grid(row=0, column=0, sticky="ew", pady=(0, 9))
+        tk.Label(camera_head, text="Camera", bg=theme.BG, fg=theme.TEXT,
+                 font=theme.font(16, "bold")).pack(side="left")
+        self.fps_label = tk.Label(camera_head, text="", bg=theme.BG, fg=theme.FAINT,
+                                  font=theme.font(10, mono=True))
+        self.fps_label.pack(side="right")
+
+        self.preview = CameraPreview(left, 480, 420)
+        self.preview.grid(row=1, column=0, sticky="nsew")
+
+        self.pinch_controls = PinchControls(left, app, compact=True)
+        self.pinch_controls.grid(row=2, column=0, sticky="ew", pady=(8, 0))
 
         strip = tk.Frame(left, bg=theme.BG)
-        strip.pack(fill="x", pady=12)
+        strip.grid(row=3, column=0, sticky="ew", pady=(8, 0))
         self.track_badge = theme.Badge(strip, "No camera", theme.FAINT)
         self.track_badge.pack(side="left")
         self.pose_badge = theme.Badge(strip, "-", theme.MUTED)
-        self.pose_badge.pack(side="left", padx=6)
-        self.mode_badge = theme.Badge(strip, "", theme.GOOD)
-        self.fps_label = tk.Label(strip, text="", bg=theme.BG, fg=theme.FAINT,
-                                  font=theme.font(11, mono=True))
-        self.fps_label.pack(side="right")
+        self.pose_badge.pack(side="left", padx=(6, 0))
+        self.live_gap = tk.Label(strip, text="Live gap —", bg=theme.BG, fg=theme.MUTED,
+                                 font=theme.font(11, mono=True))
+        self.live_gap.pack(side="right")
 
-        arm = tk.Frame(left, bg=theme.BG)
-        arm.pack(fill="x")
-        self.arm_btn = theme.FlatButton(arm, "Take control", self.app.toggle_control,
-                                        kind="good", size=15, pad=(22, 12))
-        self.arm_btn.pack(side="left")
-        self.arm_hint = tk.Label(arm, text="AirMouse is watching but not moving your cursor.",
-                                 bg=theme.BG, fg=theme.MUTED, font=theme.font(11),
-                                 wraplength=300, justify="left")
-        self.arm_hint.pack(side="left", padx=12)
-
-        right = tk.Frame(self, bg=theme.BG, width=300)
+        right = tk.Frame(self, bg=theme.BG, width=238)
         right.pack(side="right", fill="y")
         right.pack_propagate(False)
         tk.Label(right, text="Your gestures", bg=theme.BG, fg=theme.TEXT,
-                 font=theme.font(15, "bold")).pack(anchor="w", pady=(0, 8))
+                 font=theme.font(14, "bold")).pack(anchor="w", pady=(0, 9))
         self.cheat = ScrollFrame(right)
         self.cheat.pack(fill="both", expand=True)
         self._rows: dict[str, tuple] = {}
@@ -131,20 +195,21 @@ class HomePage(Page):
         for b in self.app.bindings:
             if not b.enabled:
                 continue
-            row = tk.Frame(self.cheat.inner, bg=theme.PANEL, highlightbackground=theme.BORDER,
+            row = tk.Frame(self.cheat.inner, bg=theme.PANEL, highlightbackground=theme.PANEL,
                            highlightthickness=1)
-            row.pack(fill="x", pady=3)
+            row.pack(fill="x", pady=(0, 3))
             name = tk.Label(row, text=trigger_label(b.trigger, self.app.library),
                             bg=theme.PANEL, fg=theme.TEXT, font=theme.font(12, "bold"),
-                            anchor="w", wraplength=260, justify="left")
+                            anchor="w", wraplength=208, justify="left")
             name.pack(anchor="w", padx=10, pady=(7, 0))
             desc = tk.Label(row, text=b.summary, bg=theme.PANEL, fg=theme.MUTED,
-                            font=theme.font(11), anchor="w", wraplength=260, justify="left")
+                            font=theme.font(11), anchor="w", wraplength=208, justify="left")
             desc.pack(anchor="w", padx=10, pady=(0, 7))
             self._rows[b.trigger.key] = (row, name, desc)
 
     def on_show(self) -> None:
         self.build_cheatsheet()
+        self.pinch_controls.refresh()
         self.preview.region = list(self.app.settings.pointer.region)
 
     def on_tick(self, snap) -> None:
@@ -152,7 +217,7 @@ class HomePage(Page):
         self.preview.region = list(self.app.settings.pointer.region)
         if snap.frame is None:
             self.preview.set_placeholder(
-                self.app.runtime.error or "Camera off.\nPress Start on the Help page if this persists."
+                self.app.runtime.error or "Camera off.\nIf this persists, check Settings > Permissions."
             )
         else:
             self.preview.update_frame(snap.frame, status)
@@ -167,21 +232,12 @@ class HomePage(Page):
             self.track_badge.set("No hand", theme.WARN if self.app.runtime.started else theme.FAINT)
             self.pose_badge.set("-", theme.FAINT)
 
-        if status.modes:
-            self.mode_badge.set(" + ".join(m.upper() for m in status.modes), theme.GOOD)
-            self.mode_badge.pack(side="left", padx=6)
-        else:
-            self.mode_badge.pack_forget()
+        if status.control_enabled and status.modes:
+            self.pose_badge.set(status.control_state, theme.GOOD)
 
         self.fps_label.configure(text=f"{snap.fps:4.1f} fps   {snap.detect_ms:4.1f} ms")
-
-        on = status.control_enabled
-        self.arm_btn.set_text("Release control" if on else "Take control")
-        self.arm_btn.set_kind("danger" if on else "good")
-        self.arm_hint.configure(
-            text="AirMouse is driving your cursor. Press Esc to release instantly."
-            if on else "AirMouse is watching but not moving your cursor."
-        )
+        gap = f"{status.pinch_distance:.2f}" if status.tracking else "—"
+        self.live_gap.configure(text=f"Live gap {gap}")
 
         active = set(status.modes)
         for b in self.app.bindings:
@@ -191,32 +247,37 @@ class HomePage(Page):
             row, name, desc = entry
             lit = (b.mode in active) if b.mode else (b.trigger.key.startswith(f"pose:{status.pose}"))
             bg = theme.PANEL_HI if lit else theme.PANEL
-            row.configure(bg=bg, highlightbackground=theme.ACCENT if lit else theme.BORDER)
+            row.configure(bg=bg, highlightbackground=theme.ACCENT if lit else theme.PANEL)
             name.configure(bg=bg)
             desc.configure(bg=bg)
 
 
+
 # ---------------------------------------------------------------------------
 
+#: How the Gestures page groups bindings, in display order.
+GESTURE_GROUPS = [
+    ("pinch", "Pinches", "Click, drag and right-click."),
+    ("pose", "Hand shapes", "Hold a shape to switch mode or fire an action."),
+    ("custom", "Your hand shapes", "Shapes you recorded. Record one with + New."),
+    ("seq", "Pose sequences", "A run of shapes held in order, bound to an action."),
+]
+
+
 class GesturesPage(Page):
-    """Everything bindable, in one table, plus the two recorders."""
+    """Every gesture grouped by kind, with one entry point for adding more."""
 
     def __init__(self, app):
         super().__init__(app)
         head = tk.Frame(self, bg=theme.BG)
         head.pack(fill="x", pady=(0, 12))
-        tk.Label(head, text="Gestures and what they do", bg=theme.BG, fg=theme.TEXT,
+        tk.Label(head, text="Gestures", bg=theme.BG, fg=theme.TEXT,
                  font=theme.font(18, "bold")).pack(side="left")
-        theme.FlatButton(head, "+ Record a gesture", self.record_pose,
-                         kind="primary").pack(side="right")
-        theme.FlatButton(head, "+ Record a shortcut", self.record_sequence,
-                         kind="ghost").pack(side="right", padx=8)
-        theme.FlatButton(head, "Add binding", self.add_binding,
-                         kind="quiet").pack(side="right", padx=8)
+        self.new_btn = theme.FlatButton(head, "+ New", self.open_new_menu, kind="primary")
+        self.new_btn.pack(side="right")
 
         self.warnings = tk.Label(self, text="", bg=theme.BG, fg=theme.WARN,
                                  font=theme.font(11), wraplength=820, justify="left")
-        self.warnings.pack(anchor="w", pady=(0, 8))
 
         self.list = ScrollFrame(self)
         self.list.pack(fill="both", expand=True)
@@ -229,73 +290,123 @@ class GesturesPage(Page):
     def on_show(self) -> None:
         self.rebuild()
 
+    def open_new_menu(self) -> None:
+        menu = tk.Menu(self, tearoff=0)
+        menu.add_command(label="Record a new hand shape…", command=self.record_pose)
+        menu.add_command(label="Record a pose sequence…", command=self.record_sequence)
+        menu.add_separator()
+        menu.add_command(label="Assign an existing gesture…", command=self.add_binding)
+        btn = self.new_btn
+        try:
+            menu.tk_popup(btn.winfo_rootx(), btn.winfo_rooty() + btn.winfo_height())
+        finally:
+            menu.grab_release()
+
+    # ---- layout ----------------------------------------------------------
+    def _custom_pose(self, b: Binding) -> str | None:
+        key = b.trigger.key
+        if key.startswith("pose:") and key[5:] in self.app.library:
+            return key[5:]
+        return None
+
+    def _group_of(self, b: Binding) -> str:
+        key = b.trigger.key
+        if key.startswith("seq:"):
+            return "seq"
+        if self._custom_pose(b):
+            return "custom"
+        if key.startswith("pose:"):
+            return "pose"
+        return "pinch"
+
     def rebuild(self) -> None:
         for w in self.list.inner.winfo_children():
             w.destroy()
-        problems = self.app.bindings.problems()
-        self.warnings.configure(text="\n".join(problems[:4]) if problems else "")
+        self._show_problems()
 
-        self._section("Built in")
+        grouped: dict[str, list[Binding]] = {key: [] for key, _, _ in GESTURE_GROUPS}
         for b in self.app.bindings:
-            if b.builtin:
+            grouped[self._group_of(b)].append(b)
+        bound = {self._custom_pose(b) for b in grouped["custom"]}
+        unbound = [n for n in self.app.library.names() if n not in bound]
+
+        for key, title, caption in GESTURE_GROUPS:
+            rows = grouped[key]
+            extra = unbound if key == "custom" else []
+            if not rows and not extra and key in ("pinch", "pose"):
+                continue
+            self._section(title, caption)
+            for b in rows:
                 self._row(b)
-        custom = [b for b in self.app.bindings if not b.builtin]
-        self._section("Yours" if custom else "Yours - nothing yet")
-        if not custom:
-            tk.Label(self.list.inner,
-                     text="Record a gesture to teach AirMouse a new hand shape, or record a "
-                          "shortcut to bind a run of poses to an action.",
-                     bg=theme.BG, fg=theme.FAINT, font=theme.font(11),
-                     wraplength=800, justify="left").pack(anchor="w", padx=4, pady=(0, 8))
-        for b in custom:
-            self._row(b)
+            for name in extra:
+                self._unbound_row(name)
+            if not rows and not extra:
+                tk.Label(self.list.inner, text="Nothing yet.", bg=theme.BG, fg=theme.FAINT,
+                         font=theme.font(11)).pack(anchor="w", padx=4, pady=(0, 4))
 
-        pose_lib = self.app.library
-        if len(pose_lib):
-            self._section("Gestures you taught AirMouse")
-            for name in pose_lib.names():
-                pose = pose_lib.poses[name]
-                row = tk.Frame(self.list.inner, bg=theme.PANEL,
-                               highlightbackground=theme.BORDER, highlightthickness=1)
-                row.pack(fill="x", pady=3)
-                tk.Label(row, text=pose.label, bg=theme.PANEL, fg=theme.TEXT,
-                         font=theme.font(13, "bold")).pack(side="left", padx=12, pady=9)
-                tk.Label(row, text=f"{len(pose.samples)} samples", bg=theme.PANEL,
-                         fg=theme.FAINT, font=theme.font(11)).pack(side="left")
-                theme.FlatButton(row, "Delete", lambda n=name: self.delete_pose(n),
-                                 kind="quiet", size=11, pad=(10, 4)).pack(side="right", padx=8)
-                theme.FlatButton(row, "Bind to action", lambda n=name: self.bind_pose(n),
-                                 kind="ghost", size=11, pad=(10, 4)).pack(side="right")
+    def _show_problems(self) -> None:
+        problems = self.app.bindings.problems()
+        self.warnings.configure(text="\n".join(problems[:4]))
+        if problems:
+            self.warnings.pack(anchor="w", pady=(0, 8), before=self.list)
+        else:
+            self.warnings.pack_forget()
 
-    def _section(self, title: str) -> None:
-        tk.Label(self.list.inner, text=title.upper(), bg=theme.BG, fg=theme.FAINT,
-                 font=theme.font(10, "bold")).pack(anchor="w", pady=(12, 4), padx=2)
+    def _section(self, title: str, caption: str) -> None:
+        head = tk.Frame(self.list.inner, bg=theme.BG)
+        head.pack(fill="x", pady=(14, 4), padx=2)
+        tk.Label(head, text=title, bg=theme.BG, fg=theme.FAINT,
+                 font=theme.font(12, "bold")).pack(side="left")
+        tk.Label(head, text=caption, bg=theme.BG, fg=theme.FAINT,
+                 font=theme.font(10)).pack(side="left", padx=(10, 0))
 
-    def _row(self, b: Binding) -> None:
-        row = tk.Frame(self.list.inner, bg=theme.PANEL, highlightbackground=theme.BORDER,
-                       highlightthickness=1)
-        row.pack(fill="x", pady=3)
+    def _row_frame(self) -> tuple[tk.Frame, tk.Frame, tk.Frame]:
+        row = tk.Frame(self.list.inner, bg=theme.PANEL)
+        row.pack(fill="x", pady=(0, 3))
         left = tk.Frame(row, bg=theme.PANEL)
         left.pack(side="left", fill="x", expand=True, padx=12, pady=8)
-        tk.Label(left, text=trigger_label(b.trigger, self.app.library), bg=theme.PANEL,
-                 fg=theme.TEXT if b.enabled else theme.FAINT,
-                 font=theme.font(13, "bold"), anchor="w").pack(anchor="w")
-        tk.Label(left, text=b.summary, bg=theme.PANEL, fg=theme.MUTED,
-                 font=theme.font(11), anchor="w").pack(anchor="w")
-        if b.label and b.label != b.summary:
-            tk.Label(left, text=b.label, bg=theme.PANEL, fg=theme.FAINT,
-                     font=theme.font(10), anchor="w", wraplength=620,
-                     justify="left").pack(anchor="w")
-
         right = tk.Frame(row, bg=theme.PANEL)
         right.pack(side="right", padx=10)
+        return row, left, right
+
+    def _row(self, b: Binding) -> None:
+        _, left, right = self._row_frame()
+        pose = self._custom_pose(b)
+        if pose:
+            recorded = self.app.library.poses[pose]
+            title = recorded.label
+            detail = f"{b.summary}   ·   {len(recorded.samples)} samples"
+        else:
+            title = trigger_label(b.trigger, self.app.library)
+            detail = b.summary
+        tk.Label(left, text=title, bg=theme.PANEL,
+                 fg=theme.TEXT if b.enabled else theme.FAINT,
+                 font=theme.font(13, "bold"), anchor="w").pack(anchor="w")
+        tk.Label(left, text=detail, bg=theme.PANEL, fg=theme.MUTED,
+                 font=theme.font(11), anchor="w").pack(anchor="w")
+
         if not b.builtin:
-            theme.FlatButton(right, "Delete", lambda i=b.ident: self.delete(i),
-                             kind="quiet", size=11, pad=(10, 4)).pack(side="right", padx=(6, 0))
+            delete = (lambda n=pose: self.delete_pose(n)) if pose else \
+                     (lambda i=b.ident: self.delete(i))
+            theme.FlatButton(right, "Delete", delete, kind="quiet", size=11,
+                             pad=(10, 4)).pack(side="right", padx=(6, 0))
         theme.FlatButton(right, "Change", lambda i=b.ident: self.change(i),
                          kind="ghost", size=11, pad=(10, 4)).pack(side="right", padx=6)
         theme.Toggle(right, b.enabled, lambda v, i=b.ident: self.set_enabled(i, v),
                      bg=theme.PANEL).pack(side="right")
+
+    def _unbound_row(self, name: str) -> None:
+        _, left, right = self._row_frame()
+        pose = self.app.library.poses[name]
+        tk.Label(left, text=pose.label, bg=theme.PANEL, fg=theme.TEXT,
+                 font=theme.font(13, "bold"), anchor="w").pack(anchor="w")
+        tk.Label(left, text=f"Not assigned yet   ·   {len(pose.samples)} samples",
+                 bg=theme.PANEL, fg=theme.FAINT, font=theme.font(11),
+                 anchor="w").pack(anchor="w")
+        theme.FlatButton(right, "Delete", lambda: self.delete_pose(name), kind="quiet",
+                         size=11, pad=(10, 4)).pack(side="right", padx=(6, 0))
+        theme.FlatButton(right, "Assign", lambda: self.bind_pose(name), kind="ghost",
+                         size=11, pad=(10, 4)).pack(side="right", padx=6)
 
     # ---- actions ---------------------------------------------------------
     def set_enabled(self, ident: str, value: bool) -> None:
@@ -303,7 +414,7 @@ class GesturesPage(Page):
         if b:
             b.enabled = value
             self.app.save_bindings()
-            self.warnings.configure(text="\n".join(self.app.bindings.problems()[:4]))
+            self._show_problems()
 
     def change(self, ident: str) -> None:
         b = self.app.bindings.get(ident)
@@ -377,6 +488,12 @@ class GesturesPage(Page):
         self.rebuild()
 
     def delete_pose(self, name: str) -> None:
+        label = self.app.library.poses[name].label
+        if not messagebox.askyesno(
+                "Delete hand shape",
+                f"Delete '{label}'? This removes the recording and anything bound to it, "
+                "including sequences that use it.", parent=self):
+            return
         self.app.library.remove(name)
         self.app.library.save()
         for b in list(self.app.bindings):
@@ -390,7 +507,7 @@ class _TriggerDialog(ActionDialog):
     """Pick a trigger as well as an action."""
 
     def __init__(self, parent, app, preset: str | None = None):
-        super().__init__(parent, "Add a binding",
+        super().__init__(parent, "Assign a gesture",
                          "Choose a gesture and what it should do.")
         self.app = app
         holder = tk.Frame(self, bg=theme.BG)
@@ -422,103 +539,104 @@ class _TriggerDialog(ActionDialog):
 
 # ---------------------------------------------------------------------------
 
+#: Settings categories: (key, title in the side list, one-line description).
+SETTINGS_SECTIONS = [
+    ("pointer", "Pointer", "How the cursor follows your hand."),
+    ("clicking", "Click & drag", "How pinches become clicks and drags."),
+    ("scrolling", "Scrolling", "The two-finger scroll gesture."),
+    ("custom", "Custom gestures", "How your recorded shapes and sequences are matched."),
+    ("camera", "Camera", "Which camera AirMouse watches, and how."),
+    ("permissions", "Permissions", "What macOS has to allow."),
+]
+
+#: Fresh defaults, for each section's reset button.
+DEFAULTS = {"camera": CameraSettings(), "pointer": PointerSettings(),
+            "gestures": GestureSettings()}
+
+
 class SettingsPage(Page):
+    """Settings grouped into categories, picked from a list on the left."""
+
     def __init__(self, app):
         super().__init__(app)
-        s = self.app.settings
-        scroll = ScrollFrame(self)
-        scroll.pack(fill="both", expand=True)
-        body = scroll.inner
-
-        tk.Label(body, text="Settings", bg=theme.BG, fg=theme.TEXT,
+        nav = tk.Frame(self, bg=theme.BG, width=176)
+        nav.pack(side="left", fill="y", padx=(0, 18))
+        nav.pack_propagate(False)
+        tk.Label(nav, text="Settings", bg=theme.BG, fg=theme.TEXT,
                  font=theme.font(18, "bold")).pack(anchor="w", pady=(0, 12))
+        self._nav: dict[str, theme.NavItem] = {}
+        for key, title, _ in SETTINGS_SECTIONS:
+            item = theme.NavItem(nav, title, lambda k=key: self.select(k), bg=theme.BG)
+            item.pack(fill="x", pady=(0, 3))
+            self._nav[key] = item
+        tk.Label(nav, text="Changes apply immediately and are saved automatically.",
+                 bg=theme.BG, fg=theme.FAINT, font=theme.font(10), wraplength=160,
+                 justify="left").pack(side="bottom", anchor="w")
 
-        cam = theme.Card(body, "Camera")
-        cam.pack(fill="x", pady=6)
-        inner = tk.Frame(cam, bg=theme.PANEL)
-        inner.pack(fill="x", padx=16, pady=14)
-        row = tk.Frame(inner, bg=theme.PANEL)
-        row.pack(fill="x", pady=4)
-        tk.Label(row, text="Device", bg=theme.PANEL, fg=theme.TEXT,
-                 font=theme.font(12)).pack(side="left")
-        self.cam_var = tk.StringVar(value=str(s.camera.index))
-        self.cam_menu = tk.OptionMenu(row, self.cam_var, *[str(i) for i in range(4)],
-                                      command=lambda _v: self._cam_changed())
-        self.cam_menu.configure(bg=theme.PANEL_HI, fg=theme.TEXT, highlightthickness=0,
-                                bd=0, font=theme.font(12))
-        self.cam_menu["menu"].configure(bg=theme.PANEL_HI, fg=theme.TEXT)
-        self.cam_menu.pack(side="left", padx=10)
-        theme.FlatButton(row, "Detect cameras", self._detect, kind="quiet",
-                         size=11, pad=(10, 4)).pack(side="left")
-        self.cam_note = tk.Label(inner, text="", bg=theme.PANEL, fg=theme.FAINT,
-                                 font=theme.font(10))
-        self.cam_note.pack(anchor="w")
+        self.scroll = ScrollFrame(self)
+        self.scroll.pack(side="left", fill="both", expand=True)
+        self.section = "pointer"
+        self._edges_open = False
+        self._cameras: list[int] | None = None
+        self.region_sliders: list[theme.Slider] = []
 
-        mirror = tk.Frame(inner, bg=theme.PANEL)
-        mirror.pack(fill="x", pady=(10, 0))
-        tk.Label(mirror, text="Mirror the picture (selfie view)", bg=theme.PANEL,
-                 fg=theme.TEXT, font=theme.font(12)).pack(side="left")
-        theme.Toggle(mirror, s.camera.mirror, self._set_mirror,
-                     bg=theme.PANEL).pack(side="right")
+    def on_show(self) -> None:
+        self.select(self.section)
 
-        feel = theme.Card(body, "Cursor feel")
-        feel.pack(fill="x", pady=6)
-        fi = tk.Frame(feel, bg=theme.PANEL)
-        fi.pack(fill="x", padx=16, pady=14)
-        theme.Slider(fi, "Steadiness", 2.0, 40.0, s.pointer.deadzone_px,
-                     self._set("pointer", "deadzone_px"), "{:.0f} px", resolution=1.0,
-                     hint="How still the cursor sits while you aim. Higher is calmer but "
-                          "needs a bigger movement to start.").pack(fill="x", pady=6)
-        theme.Slider(fi, "Smoothing", 0.3, 3.0, s.pointer.smoothing_mincutoff,
-                     self._set("pointer", "smoothing_mincutoff"), "{:.2f}",
-                     hint="Lower is smoother, higher is more immediate.").pack(fill="x", pady=6)
-        theme.Slider(fi, "Precision mode speed", 0.1, 1.0, s.pointer.precision_factor,
-                     self._set("pointer", "precision_factor"), "{:.2f}",
-                     hint="How much the cursor slows in precision mode.").pack(fill="x", pady=6)
-        theme.Slider(fi, "Scroll speed", 0.5, 10.0, s.gestures.scroll_gain,
-                     self._set("gestures", "scroll_gain"), "{:.1f}",
-                     resolution=0.1).pack(fill="x", pady=6)
+    def select(self, key: str) -> None:
+        self.section = key
+        for k, item in self._nav.items():
+            item.set_selected(k == key)
+        body = self.scroll.inner
+        for w in body.winfo_children():
+            w.destroy()
+        self.scroll.canvas.yview_moveto(0)
+        _, title, blurb = next(s for s in SETTINGS_SECTIONS if s[0] == key)
+        tk.Label(body, text=title, bg=theme.BG, fg=theme.TEXT,
+                 font=theme.font(16, "bold")).pack(anchor="w")
+        tk.Label(body, text=blurb, bg=theme.BG, fg=theme.MUTED,
+                 font=theme.font(11)).pack(anchor="w", pady=(0, 8))
+        getattr(self, f"_build_{key}")(body)
 
-        area = theme.Card(body, "Active area", "the part of the frame mapped to your screen")
-        area.pack(fill="x", pady=6)
-        ai = tk.Frame(area, bg=theme.PANEL)
-        ai.pack(fill="x", padx=16, pady=14)
-        self.region_sliders = []
-        for i, (name, hint) in enumerate([
-            ("Left", "smaller = start further left"), ("Top", ""),
-            ("Right", ""), ("Bottom", "a wider area means less hand movement per pixel"),
-        ]):
-            sl = theme.Slider(ai, name, 0.0, 1.0, s.pointer.region[i],
-                              self._set_region(i), "{:.2f}", hint=hint)
-            sl.pack(fill="x", pady=4)
-            self.region_sliders.append(sl)
+    # ---- building blocks -------------------------------------------------
+    def _group(self, body, title: str, subtitle: str = "") -> tk.Frame:
+        card = theme.Card(body, title, subtitle)
+        card.pack(fill="x", pady=6, padx=(0, 4))
+        inner = tk.Frame(card, bg=theme.PANEL)
+        inner.pack(fill="x", padx=16, pady=(8, 14))
+        return inner
 
-        timing = theme.Card(body, "Gesture timing")
-        timing.pack(fill="x", pady=6)
-        ti = tk.Frame(timing, bg=theme.PANEL)
-        ti.pack(fill="x", padx=16, pady=14)
-        theme.Slider(ti, "Pinch closes at", 0.15, 0.7, s.gestures.pinch_on,
-                     self._set("gestures", "pinch_on"), "{:.2f}",
-                     hint="Smaller means your fingers must touch more definitely.").pack(fill="x", pady=6)
-        theme.Slider(ti, "Move to start a drag", 0.1, 1.5, s.gestures.drag_move_hand,
-                     self._set("gestures", "drag_move_hand"), "{:.2f} hands", resolution=0.05,
-                     hint="Hand travel that turns a pinch into a drag, measured in palm "
-                          "lengths so it works the same near or far from the camera. "
-                          "Lower starts drags more eagerly.").pack(fill="x", pady=6)
-        theme.Slider(ti, "Or hold still this long", 300, 3000, s.gestures.click_max_ms,
-                     self._set("gestures", "click_max_ms"), "{:.0f} ms", resolution=50,
-                     hint="A pinch held still longer than this arms a drag anyway. Raise it "
-                          "if slow, deliberate pinches are turning into drags.").pack(fill="x", pady=6)
-        theme.Slider(ti, "Hold each shortcut pose", 150, 1200, s.gestures.sequence_step_ms,
-                     self._set("gestures", "sequence_step_ms"), "{:.0f} ms",
-                     resolution=10).pack(fill="x", pady=6)
-        theme.Slider(ti, "Custom gesture strictness", 0.4, 0.9,
-                     s.gestures.custom_pose_threshold,
-                     self._set("gestures", "custom_pose_threshold"), "{:.2f}",
-                     hint="Higher means your recorded gestures must match more exactly.").pack(fill="x", pady=6)
+    def _slider(self, parent, label: str, lo: float, hi: float, group: str, field: str,
+                fmt: str, resolution: float = 0.01, hint: str = "",
+                command=None) -> theme.Slider:
+        value = getattr(getattr(self.app.settings, group), field)
+        slider = theme.Slider(parent, label, lo, hi, value, command or self._set(group, field),
+                              fmt, hint=hint, resolution=resolution)
+        slider.pack(fill="x", pady=6)
+        return slider
 
-        tk.Label(body, text="Changes apply immediately and are saved automatically.",
-                 bg=theme.BG, fg=theme.FAINT, font=theme.font(10)).pack(anchor="w", pady=10)
+    def _toggle(self, parent, label: str, value: bool, command, hint: str = "") -> None:
+        row = tk.Frame(parent, bg=theme.PANEL)
+        row.pack(fill="x", pady=6)
+        text = tk.Frame(row, bg=theme.PANEL)
+        text.pack(side="left", fill="x", expand=True)
+        tk.Label(text, text=label, bg=theme.PANEL, fg=theme.TEXT,
+                 font=theme.font(12)).pack(anchor="w")
+        if hint:
+            tk.Label(text, text=hint, bg=theme.PANEL, fg=theme.FAINT, font=theme.font(10),
+                     wraplength=420, justify="left").pack(anchor="w")
+        theme.Toggle(row, value, command, bg=theme.PANEL).pack(side="right", anchor="n")
+
+    def _reset(self, body, fields: list[tuple[str, str]]) -> None:
+        def reset() -> None:
+            for group, name in fields:
+                default = getattr(DEFAULTS[group], name)
+                setattr(getattr(self.app.settings, group), name,
+                        list(default) if isinstance(default, list) else default)
+            self.app.settings_changed()
+            self.select(self.section)
+        theme.FlatButton(body, "Reset this section", reset, kind="quiet", size=11,
+                         pad=(10, 4)).pack(anchor="w", pady=(10, 4))
 
     def _set(self, group: str, field: str):
         def apply(value: float) -> None:
@@ -528,90 +646,166 @@ class SettingsPage(Page):
             self.app.settings_changed()
         return apply
 
+    # ---- Pointer ---------------------------------------------------------
+    def _build_pointer(self, body) -> None:
+        g = self._group(body, "Speed")
+        self._slider(g, "Pointer speed", 1.0, 4.0, "pointer", "pointer_gain", "{:.1f}×",
+                     0.1, "Higher covers more screen with a smaller fingertip movement.")
+        self._slider(g, "Precision mode speed", 0.1, 1.0, "pointer", "precision_factor",
+                     "{:.2f}×", hint="Cursor speed while index and pinky are up. "
+                                          "Lower is finer.")
+
+        g = self._group(body, "Steadiness")
+        self._slider(g, "Hold still", 2.0, 40.0, "pointer", "deadzone_px", "{:.0f} px", 1.0,
+                     "How still the cursor sits while you aim. Higher is calmer but needs "
+                     "a bigger movement to start.")
+        self._slider(g, "Smoothing", 0.3, 3.0, "pointer", "smoothing_mincutoff", "{:.2f}",
+                     hint="Lower is smoother, higher is more immediate.")
+
+        g = self._group(body, "Tracking area", "the part of the camera frame mapped to your screen")
+        row = tk.Frame(g, bg=theme.PANEL)
+        row.pack(fill="x", pady=(0, 8))
+        theme.FlatButton(row, "Calibrate fingertip reach", self._calibrate_reach,
+                         kind="primary").pack(side="left")
+        self.region_note = tk.Label(row, text="", bg=theme.PANEL, fg=theme.MUTED,
+                                    font=theme.font(11))
+        self.region_note.pack(side="left", padx=12)
+        self._show_region()
+        edges = theme.Disclosure(g, "Adjust edges by hand", self._edges_open,
+                                 lambda v: setattr(self, "_edges_open", v))
+        edges.pack(fill="x")
+        self.region_sliders = []
+        for i, name in enumerate(("Left", "Top", "Right", "Bottom")):
+            sl = theme.Slider(edges.body, f"{name} edge", 0.0, 1.0,
+                              self.app.settings.pointer.region[i], self._set_region(i), "{:.2f}")
+            sl.pack(fill="x", pady=4)
+            self.region_sliders.append(sl)
+
+        self._reset(body, [("pointer", f) for f in (
+            "pointer_gain", "precision_factor", "deadzone_px", "smoothing_mincutoff", "region")])
+
+    def _show_region(self) -> None:
+        left, top, right, bottom = self.app.settings.pointer.region
+        self.region_note.configure(
+            text=f"Using {right - left:.0%} × {bottom - top:.0%} of the camera frame")
+
+    def _calibrate_reach(self) -> None:
+        from .reach import ReachDialog
+        self.app.set_control(False)
+        ReachDialog(self.app, self._apply_reach)
+
+    def _apply_reach(self, region) -> None:
+        self.app.settings.pointer.anchor = "index"
+        self.app.settings.pointer.region = region
+        self.app.settings_changed()
+        if self.section == "pointer" and self.winfo_ismapped():
+            for slider, value in zip(self.region_sliders, region):
+                slider.set_value(value)
+            self._show_region()
+
     def _set_region(self, index: int):
         def apply(value: float) -> None:
             self.app.settings.pointer.region[index] = float(value)
+            self._show_region()
             self.app.settings_changed()
         return apply
+
+    # ---- Click & drag ----------------------------------------------------
+    def _build_clicking(self, body) -> None:
+        g = self._group(body, "Pinch", "Thresholds use the measured gap in palm lengths.")
+        PinchControls(g, self.app).pack(fill="x")
+
+        g = self._group(body, "Dragging")
+        self._slider(g, "Move to start a drag", 0.1, 1.5, "gestures", "drag_move_hand",
+                     "{:.2f} hands", 0.05,
+                     "Hand travel that turns a pinch into a drag, in palm lengths, so it "
+                     "works the same near or far from the camera. Lower starts drags sooner.")
+        self._slider(g, "Or hold still for", 0, 3000, "gestures", "click_max_ms", "{:.0f} ms",
+                     50, "At zero, only movement starts a drag. Raise it to also start a "
+                         "drag from a pinch held still this long.")
+
+        self._reset(body, [("gestures", f) for f in (
+            "pinch_on", "pinch_off", "pinch_zero", "drag_move_hand", "click_max_ms")])
+
+    # ---- Scrolling -------------------------------------------------------
+    def _build_scrolling(self, body) -> None:
+        g = self._group(body, "Speed and direction")
+        self._slider(g, "Scroll speed", 0.5, 10.0, "gestures", "scroll_gain", "{:.1f}", 0.1)
+        self._toggle(g, "Reverse direction", self.app.settings.gestures.scroll_invert_y,
+                     self._set_scroll_invert,
+                     "Off: the page follows your hand. On: it moves the other way.")
+        self._reset(body, [("gestures", f) for f in (
+            "scroll_gain", "scroll_invert_x", "scroll_invert_y")])
+
+    def _set_scroll_invert(self, value: bool) -> None:
+        self.app.settings.gestures.scroll_invert_x = value
+        self.app.settings.gestures.scroll_invert_y = value
+        self.app.settings_changed()
+
+    # ---- Custom gestures -------------------------------------------------
+    def _build_custom(self, body) -> None:
+        g = self._group(body, "Recorded hand shapes")
+        self._slider(g, "Match strictness", 0.4, 0.9, "gestures", "custom_pose_threshold",
+                     "{:.2f}", hint="Higher means your recorded shapes must match more "
+                                    "exactly. Lower it if they are missed; raise it if "
+                                    "they fire by accident.")
+        g = self._group(body, "Pose sequences")
+        self._slider(g, "Hold each pose", 150, 1200, "gestures", "sequence_step_ms",
+                     "{:.0f} ms", 10, "How long each shape in a sequence must be held "
+                                      "before the next one counts.")
+        row = tk.Frame(body, bg=theme.BG)
+        row.pack(fill="x")
+        self._reset(row, [("gestures", f) for f in (
+            "custom_pose_threshold", "sequence_step_ms")])
+        theme.FlatButton(row, "Manage gestures", lambda: self.app.show("gestures"),
+                         kind="ghost", size=11, pad=(10, 4)).pack(anchor="w")
+
+    # ---- Camera ----------------------------------------------------------
+    def _build_camera(self, body) -> None:
+        s = self.app.settings.camera
+        g = self._group(body, "Input")
+        row = tk.Frame(g, bg=theme.PANEL)
+        row.pack(fill="x", pady=4)
+        tk.Label(row, text="Device", bg=theme.PANEL, fg=theme.TEXT,
+                 font=theme.font(12)).pack(side="left")
+        choices = sorted(set(self._cameras or range(4)) | {s.index})
+        labels = {f"Camera {i}": i for i in choices}
+        self.cam_var = tk.StringVar(value=f"Camera {s.index}")
+        menu = tk.OptionMenu(row, self.cam_var, *labels,
+                             command=lambda v: self._cam_changed(labels[v]))
+        menu.configure(bg=theme.PANEL_HI, fg=theme.TEXT, highlightthickness=0, bd=0,
+                       font=theme.font(12))
+        menu["menu"].configure(bg=theme.PANEL_HI, fg=theme.TEXT)
+        menu.pack(side="left", padx=10)
+        theme.FlatButton(row, "Find cameras", self._detect, kind="quiet",
+                         size=11, pad=(10, 4)).pack(side="left")
+        if self._cameras is not None:
+            note = (f"Found {len(self._cameras)}: only those are listed."
+                    if self._cameras else
+                    "No cameras responded. Check Camera in Permissions.")
+            tk.Label(g, text=note, bg=theme.PANEL, fg=theme.FAINT,
+                     font=theme.font(10)).pack(anchor="w")
+        self._toggle(g, "Mirror the picture", s.mirror, self._set_mirror,
+                     "Selfie view, so moving your hand right moves the cursor right.")
 
     def _set_mirror(self, value: bool) -> None:
         self.app.settings.camera.mirror = value
         self.app.settings_changed()
         self.app.restart_runtime()
 
-    def _cam_changed(self) -> None:
-        try:
-            self.app.settings.camera.index = int(self.cam_var.get())
-        except ValueError:
-            return
+    def _cam_changed(self, index: int) -> None:
+        self.app.settings.camera.index = index
         self.app.settings_changed()
         self.app.restart_runtime()
 
     def _detect(self) -> None:
-        self.cam_note.configure(text="Looking...")
         self.update_idletasks()
-        found = list_cameras(4)
-        self.cam_note.configure(
-            text=f"Found camera indices: {found}" if found
-            else "No cameras responded. Check Camera permission on the Help page."
-        )
+        self._cameras = list_cameras(4)
+        self.select("camera")
 
-
-# ---------------------------------------------------------------------------
-
-class HelpPage(Page):
-    def __init__(self, app):
-        super().__init__(app)
-        scroll = ScrollFrame(self)
-        scroll.pack(fill="both", expand=True)
-        body = scroll.inner
-
-        tk.Label(body, text="Setup and help", bg=theme.BG, fg=theme.TEXT,
-                 font=theme.font(18, "bold")).pack(anchor="w", pady=(0, 12))
-
-        self.perm_card = theme.Card(body, "Permissions", "macOS asks for these once")
-        self.perm_card.pack(fill="x", pady=6)
-        self.perm_body = tk.Frame(self.perm_card, bg=theme.PANEL)
-        self.perm_body.pack(fill="x", padx=16, pady=14)
-
-        howto = theme.Card(body, "How it works")
-        howto.pack(fill="x", pady=6)
-        hb = tk.Frame(howto, bg=theme.PANEL)
-        hb.pack(fill="x", padx=16, pady=14)
-        for title, text in [
-            ("Move", "Your open hand steers the cursor. Only the middle of the frame is "
-                     "mapped to the screen, so you never have to reach out of view."),
-            ("Click", "Touch your thumb and index finger together. Two quick pinches is a "
-                      "double click; thumb to middle finger is a right click."),
-            ("Drag", "Pinch, keep holding, and move. Let go to drop."),
-            ("Scroll", "Hold two fingers up and move your hand. The page follows your hand."),
-            ("Reposition", "Make a fist to park the cursor, move your hand somewhere "
-                           "comfortable, then open up again - like lifting a mouse."),
-            ("Fine aim", "Index and pinky up slows the cursor right down."),
-            ("Shortcuts", "Record a run of poses on the Gestures page and bind it to any "
-                          "keyboard shortcut, app, or command."),
-        ]:
-            r = tk.Frame(hb, bg=theme.PANEL)
-            r.pack(fill="x", pady=4)
-            tk.Label(r, text=title, bg=theme.PANEL, fg=theme.ACCENT,
-                     font=theme.font(12, "bold"), width=12, anchor="nw").pack(side="left")
-            tk.Label(r, text=text, bg=theme.PANEL, fg=theme.MUTED, font=theme.font(11),
-                     wraplength=640, justify="left", anchor="w").pack(side="left", fill="x")
-
-        safety = theme.Card(body, "If it gets away from you")
-        safety.pack(fill="x", pady=6)
-        sb = tk.Frame(safety, bg=theme.PANEL)
-        sb.pack(fill="x", padx=16, pady=14)
-        tk.Label(sb, text="Press Esc at any time to release control instantly. Taking your "
-                          "hand out of view also stops the cursor and releases any held "
-                          "mouse button.",
-                 bg=theme.PANEL, fg=theme.MUTED, font=theme.font(11),
-                 wraplength=680, justify="left").pack(anchor="w")
-
-        tk.Label(body, text=f"Config and recordings live in {self.app.home}",
-                 bg=theme.BG, fg=theme.FAINT, font=theme.font(10)).pack(anchor="w", pady=12)
-
-    def on_show(self) -> None:
+    # ---- Permissions -----------------------------------------------------
+    def _build_permissions(self, body) -> None:
+        self.perm_body = self._group(body, "macOS permissions", "asked for once")
         self.refresh_permissions()
 
     def refresh_permissions(self) -> None:
@@ -637,13 +831,13 @@ class HelpPage(Page):
                                      kind="primary", size=11,
                                      pad=(10, 4)).pack(side="right", padx=6)
                 tk.Label(self.perm_body, text=p.how, bg=theme.PANEL, fg=theme.FAINT,
-                         font=theme.font(10), wraplength=660,
+                         font=theme.font(10), wraplength=560,
                          justify="left").pack(anchor="w", padx=4)
         tk.Label(self.perm_body,
                  text="After granting a permission, quit and relaunch AirMouse - macOS only "
                       "re-reads these when the process starts.",
                  bg=theme.PANEL, fg=theme.FAINT, font=theme.font(10),
-                 wraplength=660, justify="left").pack(anchor="w", pady=(10, 0))
+                 wraplength=560, justify="left").pack(anchor="w", pady=(10, 0))
         theme.FlatButton(self.perm_body, "Re-check", self.refresh_permissions,
                          kind="quiet", size=11, pad=(10, 4)).pack(anchor="w", pady=8)
 
@@ -653,6 +847,72 @@ class HelpPage(Page):
         self.after(1200, self._after_camera_prompt)
 
     def _after_camera_prompt(self) -> None:
-        self.refresh_permissions()
+        if self.section == "permissions" and self.perm_body.winfo_exists():
+            self.refresh_permissions()
         if permissions.check_camera() and not self.app.runtime.started:
             self.app.restart_runtime()
+
+
+# ---------------------------------------------------------------------------
+
+class HelpPage(Page):
+    def __init__(self, app):
+        super().__init__(app)
+        scroll = ScrollFrame(self)
+        scroll.pack(fill="both", expand=True)
+        body = scroll.inner
+
+        tk.Label(body, text="Help", bg=theme.BG, fg=theme.TEXT,
+                 font=theme.font(18, "bold")).pack(anchor="w", pady=(0, 12))
+
+        howto = theme.Card(body, "How it works")
+        howto.pack(fill="x", pady=6)
+        hb = tk.Frame(howto, bg=theme.PANEL)
+        hb.pack(fill="x", padx=16, pady=14)
+        for title, text in [
+            ("Move", "Your open hand steers the cursor. Only the middle of the frame is "
+                     "mapped to the screen, so you never have to reach out of view."),
+            ("Click", "Touch your thumb and index finger together. Two quick pinches is a "
+                      "double click; thumb to middle finger is a right click."),
+            ("Drag", "Pinch with thumb and index, then move while holding to drag or select. "
+                     "Open your fingers to release."),
+            ("Move window", "Aim at a window’s title bar. Touch thumb, index and middle fingertips "
+                            "together, then move your hand. Open your fingers to drop the window."),
+            ("Scroll", "Hold two fingers up and move your hand. The page follows your hand."),
+            ("Reposition", "Make a fist to park the cursor, move your hand somewhere "
+                           "comfortable, then open up again - like lifting a mouse."),
+            ("Fine aim", "Index and pinky up slows the cursor right down."),
+            ("Your own", "Record new hand shapes or pose sequences from + New on the "
+                         "Gestures page and bind them to any shortcut, app, or command."),
+        ]:
+            r = tk.Frame(hb, bg=theme.PANEL)
+            r.pack(fill="x", pady=4)
+            tk.Label(r, text=title, bg=theme.PANEL, fg=theme.ACCENT,
+                     font=theme.font(12, "bold"), width=12, anchor="nw").pack(side="left")
+            tk.Label(r, text=text, bg=theme.PANEL, fg=theme.MUTED, font=theme.font(11),
+                     wraplength=640, justify="left", anchor="w").pack(side="left", fill="x")
+
+        safety = theme.Card(body, "If it gets away from you")
+        safety.pack(fill="x", pady=6)
+        sb = tk.Frame(safety, bg=theme.PANEL)
+        sb.pack(fill="x", padx=16, pady=14)
+        tk.Label(sb, text="Press Esc at any time to release control instantly. Taking your "
+                          "hand out of view also stops the cursor and releases any held "
+                          "mouse button.",
+                 bg=theme.PANEL, fg=theme.MUTED, font=theme.font(11),
+                 wraplength=680, justify="left").pack(anchor="w")
+
+        trouble = theme.Card(body, "Camera or cursor not working?")
+        trouble.pack(fill="x", pady=6)
+        tb = tk.Frame(trouble, bg=theme.PANEL)
+        tb.pack(fill="x", padx=16, pady=14)
+        tk.Label(tb, text="AirMouse needs Camera and Accessibility permission. Check them "
+                          "under Settings, then Permissions.",
+                 bg=theme.PANEL, fg=theme.MUTED, font=theme.font(11),
+                 wraplength=680, justify="left").pack(anchor="w")
+        theme.FlatButton(tb, "Open Permissions",
+                         lambda: self.app.open_settings("permissions"),
+                         kind="ghost", size=11, pad=(10, 4)).pack(anchor="w", pady=(8, 0))
+
+        tk.Label(body, text=f"Config and recordings live in {self.app.home}",
+                 bg=theme.BG, fg=theme.FAINT, font=theme.font(10)).pack(anchor="w", pady=12)

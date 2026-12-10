@@ -62,8 +62,8 @@ class PinchDetector:
     air is much slower than clicking a mouse - a deliberate tap easily runs past
     half a second - so a time limit tight enough to catch drags turns ordinary
     taps into drags. A drag is a pinch you move during; a tap is one you do not.
-    A long stationary pinch still arms a drag eventually, so press-then-drag
-    keeps working, but that fallback is generous enough to stay out of the way.
+    A stationary pinch may arm a drag if the user configured a time limit.
+    Over a snapped button, dragging requires sustained hand movement.
     """
 
     def __init__(
@@ -71,7 +71,7 @@ class PinchDetector:
         name: str = "pinch",
         on_below: float = 0.42,
         off_above: float = 0.58,
-        tap_max_s: float = 1.20,
+        tap_max_s: float = 0.0,
         double_gap_s: float = 0.42,
         drag_move: float = 0.40,
     ):
@@ -86,6 +86,7 @@ class PinchDetector:
         self._closed_at = 0.0
         self._last_tap = -10.0
         self._tap_streak = 0
+        self._drag_since: float | None = None
         self.last_duration = 0.0
         self.last_movement = 0.0
 
@@ -93,19 +94,24 @@ class PinchDetector:
         self.closed = self.holding = False
         self._tap_streak = 0
 
+    def cancel(self, t: float) -> list[GestureEvent]:
+        events = [GestureEvent(f"{self.name}:hold", "exit", t)] if self.holding else []
+        self.reset()
+        return events
+
     def update(self, distance: float, t: float, eligible: bool = True,
-               movement: float = 0.0) -> list[GestureEvent]:
+               movement: float = 0.0, *, snapped: bool = False) -> list[GestureEvent]:
         """``movement`` is hand travel since this pinch closed, in palm lengths."""
         events: list[GestureEvent] = []
-        if not eligible:
-            if self.holding:
-                events.append(GestureEvent(f"{self.name}:hold", "exit", t))
-            self.closed = self.holding = False
-            return events
-
-        if not self.closed and distance < self.on_below:
+        # Give the pinch a small margin when the user has already selected a
+        # button. Preserve the gap needed to recognize a clean release.
+        close_at = self.on_below
+        if snapped:
+            close_at += max(0.0, min(0.02, self.off_above - close_at - 0.05))
+        if not self.closed and eligible and distance < close_at:
             self.closed = True
             self._closed_at = t
+            self._drag_since = None
         elif self.closed and distance > self.off_above:
             self.closed = False
             duration = t - self._closed_at
@@ -125,7 +131,20 @@ class PinchDetector:
                     {"count": self._tap_streak, "duration": duration},
                 ))
         elif self.closed and not self.holding:
-            if movement >= self.drag_move or (t - self._closed_at) > self.tap_max_s:
+            if not eligible:
+                self._drag_since = None
+                return events
+            timed_hold = self.tap_max_s > 0 and t - self._closed_at > self.tap_max_s
+            if snapped:
+                if movement >= max(self.drag_move, 0.75):
+                    if self._drag_since is None:
+                        self._drag_since = t
+                else:
+                    self._drag_since = None
+                start_drag = self._drag_since is not None and t - self._drag_since >= 0.10
+            else:
+                start_drag = movement >= self.drag_move or timed_hold
+            if start_drag:
                 self.holding = True
                 events.append(GestureEvent(
                     f"{self.name}:hold", "enter", t,

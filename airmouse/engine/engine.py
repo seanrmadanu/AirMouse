@@ -1,7 +1,9 @@
 """The control loop: hand features in, cursor and keyboard actions out."""
 from __future__ import annotations
 
+from concurrent.futures import Future
 from dataclasses import dataclass, field
+from typing import Callable
 
 import numpy as np
 
@@ -9,6 +11,7 @@ from ..config import Settings
 from ..control.cursor import LEFT, Cursor
 from ..control.keyboard import Keyboard
 from ..control.screen import ScreenMapper
+from ..control.targets import Point, SnapTarget
 from ..vision import poses as P
 from ..vision.features import HandFeatures
 from ..vision.library import PoseLibrary
@@ -23,6 +26,14 @@ PINCH_CHANNELS = {"pinch": 1, "pinch2": 2, "pinch3": 3}
 
 
 @dataclass
+class WindowGrip:
+    origin: np.ndarray
+    point: Point
+    lookup: Future[bool] | None = None
+    requested_at: float = 0.0
+
+
+@dataclass
 class EngineStatus:
     tracking: bool = False
     pose: str = "none"
@@ -33,12 +44,31 @@ class EngineStatus:
     modes: tuple[str, ...] = ()
     control_enabled: bool = False
     pinch_distance: float = 1.0
+    pinch_display_distance: float = 1.0
     recent: tuple[str, ...] = ()
     sequence_progress: tuple[str, ...] = ()
     events: tuple[str, ...] = ()
     landmarks: np.ndarray | None = None
     features: HandFeatures | None = None
+    pinch_pending: bool = False
+    window_pending: bool = False
+    snap_target: SnapTarget | None = None
     note: str = ""
+
+    @property
+    def control_state(self):
+        if not self.control_enabled:
+            return "Watching"
+        if not self.tracking:
+            return "Waiting for hand"
+        for mode, label in (("window_drag", "Moving window"), ("drag", "Dragging"),
+                            ("scroll", "Scrolling"),
+                            ("freeze", "Cursor parked"), ("precision", "Precision pointing")):
+            if mode in self.modes:
+                return label
+        if self.window_pending:
+            return "Window grip held"
+        return "Pinch held" if self.pinch_pending else "Pointing"
 
 
 class Engine:
@@ -73,15 +103,21 @@ class Engine:
                                 g.drag_move_hand)
             for name in PINCH_CHANNELS
         }
-        #: Where the pointer sat when each pinch closed, to measure drag intent.
+        #: Where the palm sat when each pinch closed, to measure drag intent.
         self._pinch_origin = {name: np.zeros(2) for name in PINCH_CHANNELS}
         self.sequences = SequenceMatcher(g.sequence_step_ms / 1000.0, g.sequence_window_ms / 1000.0)
         self.recorder: SequenceRecorder | None = None
 
+        self.window_title_bar: Callable[[Point], Future[bool]] | None = None
+        self._window_grip: WindowGrip | None = None
+        self._window_wait_open = False
         self.active_modes: dict[str, str] = {}      # mode -> binding id
         self.recent_actions: list[str] = []
         self._last_t: float | None = None
         self.status = EngineStatus()
+        self._stable_match = P.PoseMatch("none", 0)
+        self._feedback = ""
+        self._feedback_until = 0.0
 
     # ---- control gate ----------------------------------------------------
     @property
@@ -100,10 +136,14 @@ class Engine:
 
     def _release_everything(self) -> None:
         """Never leave a mouse button stuck down or a mode latched."""
+        self._drop_window()
         if "drag" in self.active_modes:
             self.cursor.drag_end(LEFT)
+            self._announce("Button released")
         self.cursor.release_all()
         self.active_modes.clear()
+        for detector in self.pinches.values():
+            detector.reset()
         self.pointer.reset()
 
     def reload_settings(self) -> None:
@@ -147,15 +187,18 @@ class Engine:
         events: list[GestureEvent] = []
 
         if feat is None:
-            events += self.stabilizer.update("none", t)
-            for name, pd in self.pinches.items():
-                events += pd.update(1.0, t, eligible=False)
+            self._drop_window()
+            self.stabilizer.reset()
+            self._stable_match = P.PoseMatch("none", 0)
+            for detector in self.pinches.values():
+                events += detector.cancel(t)
             self._dispatch(events, t)
             self.pointer.update(None, t, dt)
             if self.active_modes:
                 self._exit_all_modes(t)
             self.status = EngineStatus(
                 tracking=False, control_enabled=self.control_enabled,
+                note=self._feedback if t < self._feedback_until else "",
                 recent=tuple(self.recent_actions[-6:]),
                 sequence_progress=tuple(self.sequences.recent[-4:]),
             )
@@ -169,50 +212,126 @@ class Engine:
         # swamped by the ~2600x amplification of the screen mapping.
         anchor = np.array([float(feat.palm_center[0]), float(feat.palm_center[1])])
         hand = max(float(feat.scale), 1e-6)
-        for name, finger in PINCH_CHANNELS.items():
-            # A closed fist also brings the thumb near the fingertips, so only
-            # treat it as a pinch when that finger is reasonably straight.
-            eligible = bool(feat.curls[finger] < 0.55)
-            det = self.pinches[name]
-            if not det.closed:
-                self._pinch_origin[name] = anchor
-            moved = float(np.linalg.norm(anchor - self._pinch_origin[name])) / hand
-            events += det.update(float(feat.pinch[finger - 1]), t, eligible, moved)
+        was_dragging = bool({"drag", "window_drag"} & self.active_modes.keys())
+        window_gesture = self._window_gesture(feat, anchor, hand, t)
+        if window_gesture:
+            # Let previous modes exit while reserving this grip for moving a window.
+            events = [event for event in events if event.kind == "exit"]
+            self.sequences.reset()
+        else:
+            for name, finger in PINCH_CHANNELS.items():
+                eligible = P.pinch_eligible(feat, finger)
+                det = self.pinches[name]
+                if not det.closed:
+                    self._pinch_origin[name] = anchor
+                moved = float(np.linalg.norm(anchor - self._pinch_origin[name])) / hand
+                events += det.update(
+                    float(feat.pinch[finger - 1]), t, eligible, moved,
+                    snapped=name == "pinch" and self.pointer.snap.selected is not None,
+                )
 
-        for ev in events:
-            if ev.kind == "enter" and ev.name.startswith("pose:"):
-                self.sequences.on_pose_enter(ev.name.split(":", 1)[1], t)
-        for ident in self.sequences.update(self.bindings.sequence_specs(), t):
-            events.append(GestureEvent(f"seq:{ident}", "fire", t))
+            for ev in events:
+                if ev.kind == "enter" and ev.name.startswith("pose:"):
+                    self.sequences.on_pose_enter(ev.name.split(":", 1)[1], t)
+            for ident in self.sequences.update(self.bindings.sequence_specs(), t):
+                events.append(GestureEvent(f"seq:{ident}", "fire", t))
 
         if self.recorder is not None:
             self.recorder.update(self.stabilizer.stable, t)
 
         self._dispatch(events, t)
 
-        modes = set(self.active_modes)
+        if match.name == self.stabilizer.stable:
+            self._stable_match = match
+        stable = self._stable_match
+        modes = set(self.active_modes) if self.control_enabled else set()
+        dragging = "drag" in modes or "window_drag" in modes
+        if window_gesture:
+            modes = {"window_drag"} if dragging else set()
+        elif dragging:
+            modes = {"drag"}
         if self.control_enabled:
             self.pointer.update(
                 feat, t, dt,
-                freeze="freeze" in modes,
+                freeze=not dragging and ("freeze" in modes or self._window_grip is not None
+                                         or self.pinches["pinch"].closed),
                 scroll="scroll" in modes,
                 precision="precision" in modes,
+                snapping=not dragging and not was_dragging,
             )
+            if self.pointer.scroll_sent:
+                self._announce("Scroll sent")
         else:
             self.pointer.on_hand_lost()
 
+        pinch_distance = float(feat.pinch[0])
         self.status = EngineStatus(
-            tracking=True, pose=match.name, pose_label=match.label,
-            confidence=match.confidence, source=match.source,
+            tracking=True, pose=stable.name, pose_label=stable.label if stable.name != "none" else "",
+            confidence=stable.confidence, source=stable.source,
             handedness=feat.handedness, modes=tuple(sorted(modes)),
             control_enabled=self.control_enabled,
-            pinch_distance=float(feat.pinch[0]),
+            pinch_distance=pinch_distance,
+            pinch_display_distance=self.settings.gestures.display_pinch_distance(pinch_distance),
+            pinch_pending=self.pinches["pinch"].closed,
+            window_pending=self._window_grip is not None,
+            snap_target=self.pointer.snap.selected,
             recent=tuple(self.recent_actions[-6:]),
             sequence_progress=tuple(self.sequences.recent[-4:]),
             events=tuple(f"{e.name}/{e.kind}" for e in events),
             landmarks=feat.raw, features=feat,
+            note=self._feedback if t < self._feedback_until else "",
         )
         return self.status
+
+    def _window_gesture(self, feat: HandFeatures, palm: np.ndarray, scale: float, t: float) -> bool:
+        """Reserve the two simultaneous pinches for a title-bar drag."""
+        lookup = self.window_title_bar
+        if not self.control_enabled or lookup is None:
+            return False
+        g = self.settings.gestures
+        index, middle = feat.pinch[:2]
+        if self._window_wait_open:
+            self._window_wait_open = not (index > g.pinch_off and middle > g.pinch_off)
+            return True
+
+        grip = self._window_grip
+        if grip is None:
+            if ("drag" in self.active_modes or max(index, middle) >= g.pinch_on
+                    or not (P.pinch_eligible(feat, 1) and P.pinch_eligible(feat, 2))):
+                return False
+            for detector in self.pinches.values():
+                detector.reset()
+            self._window_grip = WindowGrip(palm, self.cursor.position)
+            return True
+
+        if max(index, middle) > g.pinch_off:
+            self._drop_window()
+            self._window_wait_open = not (index > g.pinch_off and middle > g.pinch_off)
+        elif "window_drag" not in self.active_modes:
+            moved = float(np.linalg.norm(palm - grip.origin)) / scale
+            if grip.lookup is None and moved >= g.drag_move_hand:
+                grip.lookup = lookup(grip.point)
+                grip.requested_at = t
+            if grip.lookup is not None:
+                if t - grip.requested_at > 0.18:
+                    self._drop_window()
+                    self._announce("Title bar unavailable")
+                elif grip.lookup.done():
+                    if grip.lookup.result():
+                        self._enter_mode("window_drag", "window.grab")
+                    else:
+                        self._drop_window()
+                        self._announce("Aim at a title bar")
+        return True
+
+    def _drop_window(self) -> None:
+        if self._window_grip is None:
+            return
+        if self._window_grip.lookup is not None:
+            self._window_grip.lookup.cancel()
+        self._window_grip = None
+        self._window_wait_open = True
+        self._exit_mode("window_drag")
 
     # ---- event dispatch --------------------------------------------------
     def _dispatch(self, events: list[GestureEvent], t: float) -> None:
@@ -238,11 +357,23 @@ class Engine:
         resolved = list(actions)
         if count >= 2:
             resolved = [
-                Action("mouse.double_click") if a.type == "mouse.click" else a
+                Action("mouse.double_click", {"continue_click": True}) if a.type == "mouse.click" else a
                 for a in resolved
             ]
+        self.runner.last_error = None
         self.runner.run_all(resolved)
+        if self.runner.last_error:
+            self._announce("Action failed")
+        else:
+            clicks = [a.label for a in resolved if a.type in
+                      ("mouse.click", "mouse.double_click", "mouse.right_click", "mouse.middle_click")]
+            if clicks:
+                self._announce(" / ".join(clicks))
         self._note(label if count < 2 else f"{label} (x2)")
+
+    def _announce(self, text: str):
+        self._feedback = text
+        self._feedback_until = (self._last_t or 0.0) + 1.2
 
     def _note(self, text: str) -> None:
         self.recent_actions.append(text)
@@ -252,20 +383,21 @@ class Engine:
     def _enter_mode(self, mode: str, ident: str) -> None:
         if mode in self.active_modes:
             return
-        self.active_modes[mode] = ident
         if not self.control_enabled:
             return
-        if mode == "drag":
+        self.active_modes[mode] = ident
+        if mode in ("drag", "window_drag"):
             self.cursor.drag_start(LEFT)
-            self._note("Drag started")
+            self._note("Window move started" if mode == "window_drag" else "Drag started")
 
     def _exit_mode(self, mode: str) -> None:
         if mode not in self.active_modes:
             return
         del self.active_modes[mode]
-        if mode == "drag" and self.control_enabled:
+        if mode == "window_drag" or (mode == "drag" and self.control_enabled):
             self.cursor.drag_end(LEFT)
             self._note("Drag ended")
+            self._announce("Button released")
 
     def _exit_all_modes(self, t: float) -> None:
         for mode in list(self.active_modes):

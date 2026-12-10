@@ -6,6 +6,7 @@ import numpy as np
 from ..config import PointerSettings, GestureSettings
 from ..control.cursor import Cursor
 from ..control.screen import ScreenMapper
+from ..control.targets import TargetSnap
 from ..vision.features import HandFeatures, INDEX_TIP
 from ..vision.filters import OneEuroFilter, StickyDeadzone
 
@@ -37,11 +38,13 @@ class PointerController:
         )
         self.offset = np.zeros(2)
         self._committed: np.ndarray | None = None
+        self.scroll_sent = False
         self._scroll_ref: np.ndarray | None = None
         self._scroll_residue = np.zeros(2)
         self._was_frozen = False
         self._pending_target: np.ndarray | None = None
         self.tracking = False
+        self.snap = TargetSnap()
 
     # ---- lifecycle -------------------------------------------------------
     def reset(self) -> None:
@@ -52,6 +55,7 @@ class PointerController:
         reset happens when control is released, and carrying a large stale
         offset across that would put the cursor somewhere unexpected on re-arm.
         """
+        self.snap.clear()
         self.filter.reset()
         self.deadzone.reset()
         self.offset[:] = 0
@@ -64,11 +68,13 @@ class PointerController:
     def recenter(self) -> None:
         """Drop the accumulated clutch offset."""
         self.offset[:] = 0
+        self.snap.clear()
         self.filter.reset()
         self.deadzone.reset()
         self._committed = None
 
     def on_hand_lost(self) -> None:
+        self.snap.clear()
         self.filter.reset()
         self.deadzone.reset()
         self._scroll_ref = None
@@ -96,17 +102,21 @@ class PointerController:
         freeze: bool = False,
         scroll: bool = False,
         precision: bool = False,
+        snapping: bool = True,
     ) -> None:
+        self.scroll_sent = False
         if feat is None:
             self.on_hand_lost()
             self._was_frozen = freeze
             return
 
-        anchor = self._anchor(feat)
+        # Two-finger scrolling follows whole-hand travel as the fingers extend.
+        anchor = feat.palm_center[:2] if scroll else self._anchor(feat)
         mapped = self.mapper.to_screen(anchor[0], anchor[1])
         smooth = self.filter(mapped, t)
 
         if scroll:
+            self.snap.clear()
             self._do_scroll(smooth, dt)
             self._reanchor_pending(smooth)
             return
@@ -123,18 +133,27 @@ class PointerController:
             self._reanchor(smooth)
             self._was_frozen = False
 
+        gain = self.settings.pointer_gain
         if precision:
-            # Let only a fraction of each step through and bank the remainder in
-            # the offset, so the cursor crawls without the mapping drifting.
-            prev = smooth if self._pending_target is None else self._pending_target
-            travelled = smooth - prev
-            self.offset -= travelled * (1.0 - self.settings.precision_factor)
+            gain *= self.settings.precision_factor
+        if self._pending_target is not None:
+            self.offset += (smooth - self._pending_target) * (gain - 1.0)
 
         self._pending_target = smooth
         self._clamp_offset()
         target = self.mapper.clamp(smooth + self.offset)
+        # Discard overshoot so reversing at a screen edge responds immediately.
+        self.offset = target - smooth
         pos = self.deadzone(target, dt)
         pos = self.mapper.clamp(pos)
+        if snapping:
+            # Keep the filtered aim independent of the displayed snap so the
+            # user's hand can steer out of the attraction area.
+            snap = self.snap.select((float(pos[0]), float(pos[1])))
+            if snap is not None:
+                pos = self.mapper.clamp(np.asarray(snap.center))
+        else:
+            self.snap.clear()
         self._committed = pos
         self.cursor.move_to(float(pos[0]), float(pos[1]))
         self.tracking = True
@@ -181,3 +200,4 @@ class PointerController:
         if step.any():
             self._scroll_residue -= step
             self.cursor.scroll(dx=float(step[0]), dy=float(step[1]))
+            self.scroll_sent = True

@@ -175,7 +175,10 @@ class ActionRunner:
         elif t == "mouse.middle_click":
             self.cursor.click(MIDDLE)
         elif t == "mouse.double_click":
-            self.cursor.double_click()
+            if p.get("continue_click"):
+                self.cursor.click(LEFT, count=2, first_count=2)
+            else:
+                self.cursor.double_click()
         elif t == "mouse.scroll_step":
             self.cursor.scroll(dx=float(p.get("dx", 0)), dy=float(p.get("dy", -120)))
         elif t == "pointer.recenter":

@@ -8,6 +8,7 @@ suite is safe to run at any time.
 """
 from __future__ import annotations
 
+from concurrent.futures import Future
 import itertools
 import os
 import sys
@@ -191,7 +192,7 @@ def test_gestures() -> None:
     pd2 = PinchDetector()
     t2 = 0.0
     slow = []
-    for d, n in ((0.9, 3), (0.1, 24), (0.9, 3)):
+    for d, n in ((0.9, 3), (0.1, 90), (0.9, 3)):
         for _ in range(n):
             t2 += 1/30
             slow.extend(pd2.update(d, t2, True, 0.0))
@@ -292,6 +293,160 @@ def test_pointer() -> None:
     check("precision mode slows the cursor", 0.2 < ratio < 0.5, f"{ratio:.2f}x")
 
 
+def test_snap_click() -> None:
+    from airmouse.control.targets import SnapTarget, TargetSnap
+
+    section("Button snapping and pinch release")
+    help_target = SnapTarget("Help", (100, 100, 170, 124))
+    settings_target = SnapTarget("Settings", (100, 76, 170, 96))
+    snap = TargetSnap()
+    snap.local_targets = (help_target, settings_target)
+    check("ambiguous aim between buttons does not snap", snap.select((125, 98)) is None)
+    check("approaching a clear button snaps immediately", snap.select((94, 114)) == help_target)
+    check("wobble near a selected button retains it", snap.select((80, 115)) == help_target)
+    check("aiming inside the next button switches", snap.select((126, 86)) == settings_target)
+    check("steering away releases the target", snap.select((60, 60)) is None)
+
+    st = Settings()
+    st.control_enabled = True
+    cur = Cursor(dry_run=True)
+    eng = Engine(st, PoseLibrary(), BindingStore(), cur, Keyboard(dry_run=True))
+    target = SnapTarget("Help", (710, 430, 790, 470))
+    eng.pointer.snap.local_targets = (target,)
+    eng.mapper.bounds = (0, 0, 1500, 900)
+    cur.location = lambda: (735, 455)
+    t = 0.0
+
+    def sample(pose, center=(0.5, 0.5)):
+        nonlocal t
+        t += 1 / 30
+        return eng.process(F.extract(S.pose(pose, center=center), "Right"), t)
+
+    check("pointing snaps the cursor to the button", sample("point").snap_target == target)
+    sample("pinch")
+    sample("pinch", (0.55, 0.5))
+    sample("pinch")
+    sample("point")
+    presses = [(e.x, e.y) for e in cur.events if e.kind == "press"]
+    clicks = [e for e in cur.events if e.kind == "click"]
+    check("pinch wobble still clicks the snapped target", presses == [target.center] and len(clicks) == 1)
+
+    sample("pinch")
+    for _ in range(7):
+        sample("pinch", (0.75, 0.5))
+    check("deliberate travel can still drag from a button", cur.held_buttons == {"left"})
+    eng.process(None, t + 1 / 30)
+    check("tracking loss releases the drag and clears the target",
+          not cur.held_buttons and eng.status.snap_target is None)
+
+    settings = Settings.from_dict({"version": Settings().version, "gestures": {
+        "pinch_zero": 0.33, "pinch_on": 0.37, "pinch_off": 0.42,
+    }})
+    g = settings.gestures
+    check("calibrated contact displays zero",
+          all(g.display_pinch_distance(value) == 0 for value in (0.25, 0.27, 0.30, 0.33)))
+    check("calibration preserves the open-hand gap",
+          abs(g.display_pinch_distance(0.50) - 0.17) < 1e-8)
+    replay = PinchDetector(on_below=g.pinch_on, off_above=g.pinch_off)
+    samples = (0.50, 0.38, 0.27, 0.33, 0.30, 0.46)
+    events = [event.name for i, value in enumerate(samples)
+              for event in replay.update(value, i * 0.04)]
+    check("recorded distance range yields one tap on opening", events == ["pinch:tap"])
+
+    detector = PinchDetector()
+    detector.update(0.12, 1.0)
+    events = detector.update(0.9, 1.1, eligible=False)
+    check("a registered pinch can open during a pose change",
+          [event.name for event in events] == ["pinch:tap"])
+    near_threshold = PinchDetector(on_below=0.26, off_above=0.38)
+    near_threshold.update(0.27, 1.0, snapped=True)
+    events = near_threshold.update(0.44, 1.1, snapped=True)
+    check("snapped target accepts the recorded borderline pinch",
+          [event.name for event in events] == ["pinch:tap"])
+    detector.update(0.12, 2.0)
+    detector.cancel(2.1)
+    check("canceling a pinch never produces a later click", not detector.update(0.9, 2.2))
+
+
+def test_window_grab() -> None:
+    section("Three-fingertip window grab")
+    settings = Settings()
+    settings.control_enabled = True
+    cursor = Cursor(dry_run=True)
+    keyboard = Keyboard(dry_run=True)
+    engine = Engine(settings, PoseLibrary(), BindingStore(), cursor, keyboard)
+    from airmouse.control.targets import title_bar_contains
+
+    bounds = (100, 100, 700, 500)
+    check("title-bar hit accepts the top strip and excludes window content",
+          title_bar_contains((250, 114), bounds) and not title_bar_contains((250, 165), bounds))
+    locations = []
+    title_bar = Future()
+
+    def lookup(point):
+        locations.append(point)
+        return title_bar
+
+    engine.window_title_bar = lookup
+    t = 0.0
+
+    def feed(index, middle, x=0.45):
+        nonlocal t
+        t += 1 / 30
+        hand = F.extract(S.pose("point", center=(x, 0.45)), "Right")
+        hand.pinch[:2] = index, middle
+        hand.curls[2] = 0.2
+        return engine.process(hand, t)
+
+    feed(0.8, 0.8)
+    start = next((ev.x, ev.y) for ev in reversed(cursor.events) if ev.kind == "move")
+    cursor.events.clear()
+    feed(0.8, 0.10)
+    status = feed(0.10, 0.10)
+    check("adding index to a middle pinch forms a window grip without clicking",
+          status.control_state == "Window grip held" and not cursor.held_buttons)
+    feed(0.10, 0.10, 0.64)
+    check("movement asks for a title bar at the original cursor point", locations == [start])
+    check("a pending title-bar check cannot press the mouse", not cursor.held_buttons)
+    title_bar.set_result(True)
+    status = feed(0.10, 0.10, 0.66)
+    check("confirmed grip holds the left button for a window drag",
+          status.control_state == "Moving window" and cursor.held_buttons == {"left"})
+    feed(0.10, 0.10, 0.69)
+    feed(0.8, 0.10)
+    feed(0.8, 0.8)
+    buttons = [(event.kind, event.button) for event in cursor.events
+               if event.kind in ("press", "release", "click")]
+    check("lifting either finger drops the window with no trailing right-click",
+          buttons == [("press", "left"), ("release", "left")], str(buttons))
+
+    cursor.events.clear()
+    title_bar = Future()
+    title_bar.set_result(False)
+    feed(0.10, 0.10)
+    feed(0.10, 0.10, 0.65)
+    feed(0.10, 0.10, 0.66)
+    feed(0.8, 0.8)
+    check("a grip away from a title bar sends no mouse button event",
+          all(event.kind == "move" for event in cursor.events))
+
+    cursor.events.clear()
+    feed(0.8, 0.10)
+    feed(0.8, 0.8)
+    check("a middle-only pinch still right-clicks",
+          [(event.kind, event.button) for event in cursor.events if event.kind == "click"]
+          == [("click", "right")])
+
+    title_bar = Future()
+    title_bar.set_result(True)
+    feed(0.10, 0.10)
+    feed(0.10, 0.10, 0.66)
+    assert cursor.held_buttons == {"left"}
+    engine.process(None, t + 1 / 30)
+    feed(0.10, 0.10, 0.65)
+    check("losing tracking drops the window and requires reopening", not cursor.held_buttons)
+
+
 def test_actions() -> None:
     section("Actions and bindings")
     for spec in ("cmd+c", "cmd+shift+4", "ctrl+alt+delete", "f5", "playpause"):
@@ -361,7 +516,9 @@ def test_engine() -> None:
     hold("pinch", 0.2); hold("point", 0.4)          # a second soon after -> double
     presses = [(e.button, e.count) for e in cur.events if e.kind == "press"]
     check("click and double click fire",
-          presses == [("left", 1), ("left", 1), ("left", 2)], str(presses))
+          presses == [("left", 1), ("left", 2)], str(presses))
+
+    check("double click is confirmed", eng.status.note == "Double click")
 
     # A slow, deliberate pinch is what a real user does, and must still click.
     cur.events.clear()
@@ -393,6 +550,12 @@ def test_engine() -> None:
     dy = sum(e.dy for e in cur2.events if e.kind == "scroll")
     check("hand down scrolls content down", dy > 0, f"dy={dy:+d}")
 
+    check("scroll output is confirmed", eng2.status.control_state == "Scrolling" and eng2.status.note == "Scroll sent")
+    tt += 1/30
+    transient = eng2.process(F.extract(S.pose("fist"), "Right"), tt)
+    check("one noisy frame preserves the active scroll pose",
+          transient.pose == "peace" and transient.control_state == "Scrolling")
+
     held_mid_drag = bool(cur.held_buttons)
     for _ in range(5):
         t[0] += 1/30
@@ -401,6 +564,8 @@ def test_engine() -> None:
           held_mid_drag and not cur.held_buttons and not eng.status.modes,
           f"held before={held_mid_drag}")
 
+    check("hand loss reports waiting and release",
+          eng.status.control_state == "Waiting for hand" and eng.status.note == "Button released")
     eng.set_control(False)
     check("disarming releases everything", not cur.held_buttons and not eng.active_modes)
 
@@ -408,7 +573,7 @@ def test_engine() -> None:
 def main() -> int:
     print("AirMouse test suite (no camera, nothing real is touched)")
     for fn in (test_features, test_poses, test_library, test_filters, test_gestures,
-               test_sequences, test_pointer, test_actions, test_engine):
+               test_sequences, test_pointer, test_snap_click, test_window_grab, test_actions, test_engine):
         fn()
     print("\n" + "=" * 62)
     print(f"{len(PASS)} passed, {len(FAIL)} failed")

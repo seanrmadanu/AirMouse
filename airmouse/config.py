@@ -32,10 +32,11 @@ MODEL_URL = (
 #: installs. A saved config overrides code defaults key by key, so without this
 #: a tuning fix is silently cancelled by whatever the user already has on disk -
 #: the fix ships, and nothing changes for exactly the people who needed it.
-SETTINGS_VERSION = 2
+SETTINGS_VERSION = 5
 
 #: Per-version keys to drop when upgrading, so the new default takes effect.
 STALE_ON_UPGRADE: dict[int, dict[str, tuple[str, ...]]] = {
+    3: {"pointer": ("anchor",)},
     2: {"gestures": ("pinch_on", "pinch_off", "click_max_ms", "drag_move_px")},
 }
 
@@ -53,6 +54,13 @@ def migrate(raw: dict, from_version: int) -> dict:
                 if key in section:
                     del section[key]
                     dropped.append(f"{group}.{key}")
+    gestures = out.get("gestures", {})
+    if from_version < 4 and (gestures.get("pinch_on"), gestures.get("pinch_off")) == (0.18, 0.30):
+        gestures.update(pinch_on=0.26, pinch_off=0.38)
+        dropped.extend(["gestures.pinch_on", "gestures.pinch_off"])
+    if from_version < 5 and gestures.get("click_max_ms") == 1200:
+        gestures["click_max_ms"] = 0
+        dropped.append("gestures.click_max_ms")
     out["_migrated"] = dropped
     return out
 
@@ -96,11 +104,12 @@ class PointerSettings:
     mode: str = "absolute"       # "absolute" | "relative"
     # Active region of the frame mapped to the whole screen (normalised 0..1).
     region: list = field(default_factory=lambda: [0.22, 0.18, 0.78, 0.72])
-    anchor: str = "palm"         # "palm" | "index"
+    anchor: str = "index"         # "palm" | "index"
     # One Euro filter: lower mincutoff = smoother at rest, higher beta = snappier on fast moves.
     # One Euro filter, applied in screen pixels (tuned by sweep, see docs).
     smoothing_mincutoff: float = 1.0
     smoothing_beta: float = 0.03
+    pointer_gain: float = 2.0
     relative_gain: float = 2.6
     precision_factor: float = 0.35   # cursor speed multiplier in precision mode
     # Velocity-adaptive deadzone: wide while aiming, ~0 while travelling.
@@ -119,12 +128,13 @@ class GestureSettings:
     # or the pinch latches closed on a shape that is not a pinch and never
     # reopens - which silently kills every tap. Run `airmouse calibrate` to set
     # these from your own hand.
-    pinch_on: float = 0.18           # close the pinch below this
-    pinch_off: float = 0.30          # hysteresis: reopen above this
+    pinch_on: float = 0.26           # close the pinch below this
+    pinch_off: float = 0.38          # hysteresis: reopen above this
+    pinch_zero: float = 0.0          # measured fingertip contact for the live display
     # A drag is a pinch you move during. This is only the fallback for a pinch
     # held still: generous, because pinching in the air is far slower than
     # clicking a mouse and a tight limit turns ordinary taps into drags.
-    click_max_ms: int = 1200
+    click_max_ms: int = 0  # zero disables timed dragging
     # Hand travel that turns a pinch into a drag, measured in palm lengths so it
     # is independent of how far you sit from the camera. Screen pixels are a
     # terrible unit here: the camera-to-screen mapping amplifies by ~2600x, which
@@ -139,6 +149,9 @@ class GestureSettings:
     sequence_window_ms: int = 4000   # whole chord must complete inside this
     custom_pose_threshold: float = 0.62   # k-NN match confidence floor
     orientation_weight: float = 0.30
+
+    def display_pinch_distance(self, distance: float) -> float:
+        return max(0.0, distance - self.pinch_zero)
 
 
 @dataclass

@@ -58,6 +58,10 @@ class Cursor:
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
 
     @property
+    def position(self) -> tuple[float, float]:
+        return self._pos
+
+    @property
     def held_buttons(self) -> set[str]:
         return set(self._held)
 
@@ -92,8 +96,8 @@ class Cursor:
         if not self.dry_run:
             self._post(up, x, y, mask, click_count)
 
-    def click(self, button: str = LEFT, count: int = 1) -> None:
-        for i in range(1, count + 1):
+    def click(self, button: str = LEFT, count: int = 1, *, first_count: int = 1) -> None:
+        for i in range(first_count, count + 1):
             self.press(button, i)
             if not self.dry_run:
                 time.sleep(0.012)
