@@ -5,11 +5,21 @@ separate window grab. The interface uses black, white, and gray. Home, Gestures,
 Settings, Help, and the control switch share the top bar. The pinch controls sit
 under the camera on Home and are also available under Settings → Click & drag.
 
+## December 14 update
+
+| Problem | Cause | Change |
+|---|---|---|
+| Thumb–index pinch never clicked | The saved close threshold was 0.15, from a firm-pinch calibration. A normal fingertip touch reads 0.25–0.33, so the pinch never closed. A bent index with the other fingers folded also failed the pose check (curl limit 0.55). | Settings version 6 resets the pinch values to 0.35 / 0.44. `calibrate` asks for a light touch and won't save a close threshold under 0.24. The index pose check allows a curl up to 0.80. A fist reads about 0.98. |
+| Pointer too sensitive and the screen edges hard to reach | A 2× relative gain sat on top of the reach mapping, which already maps the region to the full screen. The cursor moved twice as far as the calibration assumed, and the offset drifted. | Absolute mapping, with slow movement scaled to 0.45× (*Fine-aim speed*). Movement above about 1100 pt/s is 1:1 and removes drift, so a quick sweep reaches any edge. A hand past the region keeps pushing the cursor to the edge. |
+| Clicking moved the pointer onto another button | The fingertip anchor moves when the finger bends to pinch. | The cursor follows the index knuckle. When a pinch closes, the cursor rewinds 150 ms, to before the fingers moved. |
+| Snapping rarely engaged | It attracted only within 14 pt and only recognized button roles. | Attraction is 30 pt, release 46 pt. Links, menu bar items, menu items, Dock items, tabs, text fields and other `AXPress` elements count. AirMouse turns on the accessibility tree of Chromium and Electron apps so their web content can snap. |
+| A click sometimes turned into a right-click or a stuck window grip | A middle finger drifting toward the thumb during a held pinch closed a second channel or started a window grip. After a grip, a curled middle near the thumb kept the release wait open. | Only one click pinch can close at a time. A window grip needs both pinches within 0.25 s. A curled middle finger counts as released. |
+
 ## Input behavior
 
 | Interaction | Implementation and recovery |
 |---|---|
-| Pointing and snapping | The index fingertip drives the pointer by default. When one nearby target is clear, AirMouse moves the pointer to its center. The default attraction distance is 14 screen points from the target. A selected target holds within 24 points, and a deliberate move away or into a neighboring button can release it. The desktop lookup uses macOS accessibility hit testing. |
+| Pointing and snapping | The index knuckle drives the pointer by default. When one nearby target is clear, AirMouse moves the pointer to its center. The default attraction distance is 30 screen points from the target. A selected target holds within 46 points, and a deliberate move away or into a neighboring button can release it. The desktop lookup uses macOS accessibility hit testing. |
 | Click | Thumb–index distance closes below the configured close threshold and reopens above the release threshold. Pose eligibility is checked when the pinch begins. A temporary pose change on reopening can still complete a recognized pinch. The pointer is held during a pending pinch so the click lands where the user aimed. |
 | Drag and selection | Moving the palm while a thumb–index pinch is held can start a left-button drag. A snapped target requires a stronger, sustained movement before dragging, so fingertip motion while forming the pinch is less likely to start a drag. Lifting the fingers or losing tracking releases the held button. |
 | Window grab | Bringing thumb, index, and middle together reserves both pinch channels. After the palm moves, AirMouse checks the original pointer location for an exposed title bar and begins a left-button drag if it finds one. Opening either finger drops the window. Reopen both pinch pairs before starting a new gesture. A failed title-bar lookup sends no mouse press and the grip does not also right-click. |
@@ -34,7 +44,7 @@ and camera angle.
 
 ## Verification
 
-The automated suite passed **69 checks**. It uses synthetic landmarks and dry-run
+The automated suite passed **82 checks**. It uses synthetic landmarks and dry-run
 mouse and keyboard output. Checks cover target ambiguity and escape, holding a
 target through a pinch, distinguishing clicks from drags, calibration,
 window-grab arbitration, and releasing a held button after tracking loss. Run it

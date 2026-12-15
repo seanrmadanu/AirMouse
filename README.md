@@ -33,8 +33,13 @@ Run `./airmouse.command doctor` for the same check in the terminal.
 
 ## The default gestures
 
-The index fingertip steers the cursor by default. AirMouse can snap to a clear
-nearby button and keep the aim steady during a normal pinch.
+Your index knuckle steers the cursor. It stays still while the finger bends to
+pinch, so a click doesn't drag the cursor onto a neighboring button. The hand
+maps onto the screen absolutely: slow movements are scaled down for fine aiming,
+and a quick sweep always reaches the screen edges. When the cursor comes within
+about 30 points of a button, link, tab or menu item, it snaps to the center and
+stays there through the pinch. A click lands where the cursor was just before
+your fingers started to close.
 
 | Gesture | Action |
 |---|---|
@@ -62,6 +67,11 @@ length.
 | **Close below** | Raise the value to accept a wider pinch. |
 | **Release above** | Lower the value to release with less finger opening. Keep it above the close threshold. |
 | **Gap zero point** | Set it to the measured gap at fingertip contact if you want the number drawn on the video to show zero at contact. This is a display setting. |
+
+The defaults close below **0.35** and release above **0.44**. They come from a
+recorded fingertip touch at 0.25–0.33 and a slightly open hand at 0.46–0.51.
+`calibrate` won't save a close threshold under 0.24, because a firm-pinch
+calibration that low misses ordinary fingertip contact.
 
 Start in **Watching** while you tune. Look at **Live gap** with your fingertips
 touching and then slightly open. Set **Close below** above the touching values
@@ -99,14 +109,20 @@ an app or URL, and shell commands.
 
 ## Settings
 
-The **Settings** page has live sliders for cursor steadiness, smoothing,
-precision speed, scroll speed, the active area of the frame, and gesture timing.
-Changes apply as you drag and save themselves.
+The **Settings** page has live sliders for fine-aim speed, cursor steadiness,
+smoothing, precision speed, scroll speed, the active area of the frame, and
+gesture timing. Changes apply as you drag and save themselves.
+
+*Fine-aim speed* is how fast the cursor moves for slow hand movements. Lower is
+steadier near buttons. Fast movements always follow your hand 1:1, so the whole
+screen stays in reach.
 
 *Active area* is the part of the camera frame mapped to your whole screen. It is
 deliberately smaller than the full frame so you never have to reach out of view.
-Widen it if the cursor feels twitchy. Narrow it if you are stretching to reach
-the screen edges.
+**Calibrate reach** fits it to your own comfortable reach in five points. Run it
+once after upgrading, since it now follows the knuckle instead of the fingertip.
+Widen the area if the cursor feels twitchy. Narrow it if you are stretching to
+reach the screen edges.
 
 ## Terminal use
 
