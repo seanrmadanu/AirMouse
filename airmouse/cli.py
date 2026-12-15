@@ -218,6 +218,9 @@ def cmd_diag(args) -> int:
     return 0
 
 
+MIN_PINCH_ON = 0.24
+
+
 def cmd_calibrate(args) -> int:
     """Measure this user's open and pinched hand, and set the thresholds from it."""
     import numpy as np
@@ -254,7 +257,8 @@ def cmd_calibrate(args) -> int:
     print("Two short measurements of your own hand. Keep it in view throughout.")
     try:
         rest = sample("1/2  Hold your hand OPEN, thumb and index clearly apart.")
-        pinched = sample("2/2  Now PINCH thumb and index firmly together and hold.")
+        pinched = sample("2/2  Now touch thumb and index fingertips together the way you would\n"
+                         "     to click - a light touch, not a squeeze - and hold.")
     except KeyboardInterrupt:
         runtime.stop()
         print("\nCancelled.")
@@ -280,8 +284,11 @@ def cmd_calibrate(args) -> int:
         print("  pinching. Keep your palm facing the camera in both.")
         return 1
 
-    on = pinch_hi + gap * 0.35
-    off = pinch_hi + gap * 0.70
+    # A click in use is lighter and quicker than a held calibration pinch, so
+    # close well clear of the measured pinch. A threshold under MIN_PINCH_ON
+    # misses ordinary fingertip contact, which is what stopped every click.
+    on = max(pinch_hi + gap * 0.45, MIN_PINCH_ON)
+    off = max(pinch_hi + gap * 0.75, on + 0.06)
     settings.gestures.pinch_on = round(on, 3)
     settings.gestures.pinch_off = round(off, 3)
     settings.gestures.pinch_zero = round(pinch_hi, 3)

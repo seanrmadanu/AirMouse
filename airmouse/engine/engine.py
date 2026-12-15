@@ -226,6 +226,11 @@ class Engine:
         else:
             for name, finger in PINCH_CHANNELS.items():
                 eligible = P.pinch_eligible(feat, finger)
+                if name in CLICK_CHANNELS and any(
+                        self.pinches[c].closed for c in CLICK_CHANNELS if c != name):
+                    # One click at a time: a finger drifting toward the thumb
+                    # during another pinch must not add a second click.
+                    eligible = False
                 det = self.pinches[name]
                 was_closed = det.closed
                 if not det.closed:

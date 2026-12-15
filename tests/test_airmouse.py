@@ -421,6 +421,83 @@ def test_snap_click() -> None:
     check("canceling a pinch never produces a later click", not detector.update(0.9, 2.2))
 
 
+def test_click_reliability() -> None:
+    section("Pinch click reliability")
+    old = Settings.from_dict({"version": 5, "gestures": {
+        "pinch_on": 0.15, "pinch_off": 0.23, "pinch_zero": 0.14},
+        "pointer": {"pointer_gain": 2.0, "anchor": "index"}})
+    g = old.gestures
+    check("upgrading drops a firm-pinch calibration that blocked clicks",
+          (g.pinch_on, g.pinch_off, g.pinch_zero) == (0.35, 0.44, 0.0)
+          and old.pointer.anchor == "knuckle", f"{g.pinch_on}/{g.pinch_off}")
+
+    detector = PinchDetector(on_below=g.pinch_on, off_above=g.pinch_off)
+    samples = (0.52, 0.40, 0.31, 0.33, 0.29, 0.38, 0.48)
+    events = [e.name for i, v in enumerate(samples) for e in detector.update(v, i * 0.04)]
+    check("default thresholds click on a light fingertip touch", events == ["pinch:tap"], str(events))
+
+    bent = F.extract(S.hand(curls=(0.3, 0.62, 1, 1, 1), pinch_with="index"), "Right")
+    fist = F.extract(S.pose("fist"), "Right")
+    check("a bent index reaching the thumb still counts as a pinch",
+          P.pinch_eligible(bent, 1), f"index curl {bent.curls[1]:.2f}")
+    check("a fist never counts as a pinch", not P.pinch_eligible(fist, 1),
+          f"index curl {fist.curls[1]:.2f}")
+
+    st = Settings()
+    st.control_enabled = True
+    cur = Cursor(dry_run=True)
+    cur.location = lambda: (640.0, 400.0)
+    eng = Engine(st, PoseLibrary(), BindingStore(), cur, Keyboard(dry_run=True))
+    eng.mapper.bounds = (0, 0, 1280, 832)
+    eng.window_title_bar = lambda point: Future()
+    t = 0.0
+
+    def feed(pose, x=0.5, index=None, middle=None, middle_curl=None):
+        nonlocal t
+        t += 1 / 30
+        hand = F.extract(S.pose(pose, center=(x, 0.5)), "Right")
+        if index is not None:
+            hand.pinch[0] = index
+        if middle is not None:
+            hand.pinch[1] = middle
+        if middle_curl is not None:
+            hand.curls[2] = middle_curl
+        return eng.process(hand, t)
+
+    for _ in range(20):
+        feed("point")
+    aim = cur.position
+    for x in (0.505, 0.51, 0.515):
+        feed("point", x)
+    feed("pinch", 0.515)
+    feed("pinch", 0.515)
+    feed("point", 0.515)
+    presses = [(e.x, e.y) for e in cur.events if e.kind == "press"]
+    check("the click lands where the cursor was before the fingers moved",
+          len(presses) == 1 and abs(presses[0][0] - aim[0]) < 1.0,
+          f"aim {aim[0]:.0f}, press {presses[0][0] if presses else None}")
+
+    cur.events.clear()
+    feed("point", 0.515, index=0.2, middle=0.8)
+    for _ in range(12):
+        feed("point", 0.515, index=0.2, middle=0.8)
+    feed("point", 0.515, index=0.2, middle=0.2, middle_curl=0.2)   # middle drifts in late
+    feed("point", 0.515, index=0.6, middle=0.6)
+    clicks = [(e.kind, e.button) for e in cur.events if e.kind == "click"]
+    check("a late middle finger does not turn a held click into a window grip",
+          clicks == [("click", "left")], str(clicks))
+
+    cur.events.clear()
+    feed("point", 0.515, index=0.1, middle=0.1, middle_curl=0.2)    # window grip
+    feed("point", 0.515, index=0.6, middle=0.1, middle_curl=0.2)    # drop it
+    feed("point", 0.515, index=0.6, middle=0.3, middle_curl=0.9)    # middle curls, rests near thumb
+    feed("point", 0.515, index=0.2, middle=0.3, middle_curl=0.9)
+    feed("point", 0.515, index=0.6, middle=0.3, middle_curl=0.9)
+    clicks = [(e.kind, e.button) for e in cur.events if e.kind == "click"]
+    check("a curled middle finger near the thumb cannot block later clicks",
+          clicks == [("click", "left")], str(clicks))
+
+
 def test_window_grab() -> None:
     section("Three-fingertip window grab")
     settings = Settings()
@@ -626,7 +703,7 @@ def test_engine() -> None:
 def main() -> int:
     print("AirMouse test suite (no camera, nothing real is touched)")
     for fn in (test_features, test_poses, test_library, test_filters, test_gestures,
-               test_sequences, test_pointer, test_snap_click, test_window_grab, test_actions, test_engine):
+               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_window_grab, test_actions, test_engine):
         fn()
     print("\n" + "=" * 62)
     print(f"{len(PASS)} passed, {len(FAIL)} failed")
