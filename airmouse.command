@@ -8,11 +8,18 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-if [ ! -x .venv/bin/python ]; then
+# The virtualenv lives outside the project folder. ~/Documents syncs to iCloud,
+# which offloads files it thinks are unused; Python then blocks on every import
+# while iCloud downloads them, and the window shows "Not Responding".
+VENV="${AIRMOUSE_VENV:-$HOME/.airmouse/venv}"
+if [ ! -x "$VENV/bin/python" ]; then
   echo "Setting up AirMouse for the first time..."
-  python3 -m venv .venv
-  .venv/bin/python -m pip install --upgrade pip
-  .venv/bin/python -m pip install -r requirements.txt
+  mkdir -p "$(dirname "$VENV")"
+  python3 -m venv "$VENV"
+  "$VENV/bin/python" -m pip install --upgrade pip
+  "$VENV/bin/python" -m pip install -r requirements.txt
 fi
 
-exec .venv/bin/python -m airmouse "$@"
+# Keep compiled bytecode out of iCloud too.
+export PYTHONPYCACHEPREFIX="${PYTHONPYCACHEPREFIX:-$HOME/.airmouse/pycache}"
+exec "$VENV/bin/python" -m airmouse "$@"
