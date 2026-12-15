@@ -8,10 +8,26 @@ from time import monotonic
 
 import ApplicationServices as AX
 
-SNAP_DISTANCE = 14.0
-RELEASE_DISTANCE = 24.0
-AMBIGUITY_DISTANCE = 4.0
-PROBE_AGE = 0.18
+#: How close the aim must come to a control's edge before the cursor jumps to
+#: its center, in screen points. Generous, because a hand cannot hold a 20pt
+#: toolbar button the way a mouse can.
+SNAP_DISTANCE = 30.0
+#: Once snapped, the cursor stays on the control until the aim leaves it by this much.
+RELEASE_DISTANCE = 46.0
+#: The nearest control must be this much closer than the next one to snap.
+AMBIGUITY_DISTANCE = 6.0
+PROBE_AGE = 0.25
+
+#: Roles that are clickable in their own right.
+CLICKABLE_ROLES = (
+    "AXButton", "AXCheckBox", "AXRadioButton", "AXMenuButton", "AXPopUpButton",
+    "AXLink", "AXMenuBarItem", "AXMenuItem", "AXDockItem", "AXTab",
+    "AXDisclosureTriangle", "AXComboBox", "AXIncrementor", "AXColorWell",
+    "AXSegmentedControl", "AXTextField", "AXSearchField",
+)
+#: Roles never treated as one control, however they answer AXPress.
+CONTAINER_ROLES = (None, "AXWindow", "AXApplication", "AXScrollArea", "AXWebArea",
+                   "AXSplitGroup", "AXTable", "AXOutline", "AXList", "AXBrowser")
 Point = tuple[float, float]
 
 
@@ -100,14 +116,23 @@ def _attribute(element, attribute):
     return value if not err else None
 
 
+def _pressable(element) -> bool:
+    err, actions = AX.AXUIElementCopyActionNames(element, None)
+    return not err and actions is not None and "AXPress" in actions
+
+
 def _button(element) -> SnapTarget | None:
-    button_roles = ("AXButton", "AXCheckBox", "AXRadioButton", "AXMenuButton", "AXPopUpButton")
-    for _ in range(4):
+    """The clickable control at or just above ``element``, if there is one."""
+    for _ in range(5):
         role = _attribute(element, AX.kAXRoleAttribute)
-        if role in button_roles:
+        if role in CLICKABLE_ROLES:
             break
-        if role in (None, "AXWindow", "AXApplication"):
+        if role in CONTAINER_ROLES:
             return None
+        # Web pages and custom views expose many clickable things as plain
+        # groups, images or cells that answer AXPress.
+        if role in ("AXGroup", "AXImage", "AXCell", "AXStaticText", "AXRow") and _pressable(element):
+            break
         element = _attribute(element, AX.kAXParentAttribute)
         if element is None:
             return None
@@ -119,7 +144,7 @@ def _button(element) -> SnapTarget | None:
     if bounds is None:
         return None
     x0, y0, x1, y1 = bounds
-    if x1 - x0 > 400 or y1 - y0 > 120:
+    if x1 - x0 > 420 or y1 - y0 > 120 or x1 - x0 < 4 or y1 - y0 < 4:
         return None
     label = (_attribute(element, AX.kAXTitleAttribute)
              or _attribute(element, AX.kAXDescriptionAttribute) or "Button")
@@ -175,6 +200,34 @@ def _hit_title_bar(point: Point) -> bool:
         return False
 
 
+def _ring(radius: float, count: int = 8) -> list[Point]:
+    from math import cos, pi, sin
+    return [(radius * cos(2 * pi * i / count), radius * sin(2 * pi * i / count))
+            for i in range(count)]
+
+
+#: Sample points around the aim: the center, then two rings out to the snap distance.
+PROBE_OFFSETS: tuple[Point, ...] = ((0.0, 0.0), *_ring(SNAP_DISTANCE * 0.45),
+                                    *_ring(SNAP_DISTANCE, 12))
+
+#: Chromium and Electron apps build their accessibility tree only for assistive
+#: technology that asks. Without this, links and buttons inside Chrome, Slack,
+#: VS Code and similar apps are invisible to snapping.
+_ENABLED_PIDS: set[int] = set()
+
+
+def _enable_app_accessibility(element) -> None:
+    err, pid = AX.AXUIElementGetPid(element, None)
+    if err or not pid or pid in _ENABLED_PIDS:
+        return
+    _ENABLED_PIDS.add(pid)
+    try:
+        app = AX.AXUIElementCreateApplication(pid)
+        AX.AXUIElementSetAttributeValue(app, "AXManualAccessibility", True)
+    except (TypeError, ValueError, RuntimeError, AttributeError):
+        pass
+
+
 def _probe(point: Point, requested: float) -> tuple[float, Point, tuple[SnapTarget, ...]]:
     from objc import autorelease_pool
 
@@ -184,15 +237,12 @@ def _probe(point: Point, requested: float) -> tuple[float, Point, tuple[SnapTarg
             system = AX.AXUIElementCreateSystemWide()
             AX.AXUIElementSetMessagingTimeout(system, 0.02)
             x, y = point
-            r = SNAP_DISTANCE
-            q = r / 1.414
-            offsets = ((0, 0), (r, 0), (-r, 0), (0, r), (0, -r),
-                       (q, q), (-q, q), (q, -q), (-q, -q))
-            for dx, dy in offsets:
-                if monotonic() - requested > 0.06:
+            for dx, dy in PROBE_OFFSETS:
+                if monotonic() - requested > 0.08:
                     break
                 err, element = AX.AXUIElementCopyElementAtPosition(system, x + dx, y + dy, None)
                 if not err and element is not None:
+                    _enable_app_accessibility(element)
                     target = _button(element)
                     if target is not None and target.bounds not in targets:
                         # Verify the click point is still exposed, for partially covered windows.

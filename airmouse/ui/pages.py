@@ -649,8 +649,9 @@ class SettingsPage(Page):
     # ---- Pointer ---------------------------------------------------------
     def _build_pointer(self, body) -> None:
         g = self._group(body, "Speed")
-        self._slider(g, "Pointer speed", 1.0, 4.0, "pointer", "pointer_gain", "{:.1f}×",
-                     0.1, "Higher covers more screen with a smaller fingertip movement.")
+        self._slider(g, "Fine-aim speed", 0.15, 1.0, "pointer", "fine_gain", "{:.2f}×",
+                     0.05, "Cursor speed for slow, careful movements. Lower is steadier "
+                           "near buttons. Fast movements always follow your hand 1:1.")
         self._slider(g, "Precision mode speed", 0.1, 1.0, "pointer", "precision_factor",
                      "{:.2f}×", hint="Cursor speed while index and pinky are up. "
                                           "Lower is finer.")
@@ -665,7 +666,7 @@ class SettingsPage(Page):
         g = self._group(body, "Tracking area", "the part of the camera frame mapped to your screen")
         row = tk.Frame(g, bg=theme.PANEL)
         row.pack(fill="x", pady=(0, 8))
-        theme.FlatButton(row, "Calibrate fingertip reach", self._calibrate_reach,
+        theme.FlatButton(row, "Calibrate reach", self._calibrate_reach,
                          kind="primary").pack(side="left")
         self.region_note = tk.Label(row, text="", bg=theme.PANEL, fg=theme.MUTED,
                                     font=theme.font(11))
@@ -682,7 +683,7 @@ class SettingsPage(Page):
             self.region_sliders.append(sl)
 
         self._reset(body, [("pointer", f) for f in (
-            "pointer_gain", "precision_factor", "deadzone_px", "smoothing_mincutoff", "region")])
+            "fine_gain", "precision_factor", "deadzone_px", "smoothing_mincutoff", "region")])
 
     def _show_region(self) -> None:
         left, top, right, bottom = self.app.settings.pointer.region
@@ -695,7 +696,6 @@ class SettingsPage(Page):
         ReachDialog(self.app, self._apply_reach)
 
     def _apply_reach(self, region) -> None:
-        self.app.settings.pointer.anchor = "index"
         self.app.settings.pointer.region = region
         self.app.settings_changed()
         if self.section == "pointer" and self.winfo_ismapped():
@@ -870,9 +870,11 @@ class HelpPage(Page):
         hb = tk.Frame(howto, bg=theme.PANEL)
         hb.pack(fill="x", padx=16, pady=14)
         for title, text in [
-            ("Move", "Your open hand steers the cursor. Only the middle of the frame is "
-                     "mapped to the screen, so you never have to reach out of view."),
-            ("Click", "Touch your thumb and index finger together. Two quick pinches is a "
+            ("Move", "Your index knuckle steers the cursor, so bending the finger to pinch "
+                     "does not move it. Slow movements are scaled down for fine aiming; a "
+                     "quick sweep reaches any edge. Near a button, the cursor snaps onto it."),
+            ("Click", "Touch your thumb and index finger together. The click lands where the "
+                      "cursor was just before your fingers moved. Two quick pinches is a "
                       "double click; thumb to middle finger is a right click."),
             ("Drag", "Pinch with thumb and index, then move while holding to drag or select. "
                      "Open your fingers to release."),

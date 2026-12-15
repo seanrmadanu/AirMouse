@@ -1,10 +1,11 @@
-"""Fit comfortable index-finger reach to the main display."""
+"""Fit comfortable hand reach to the main display, using the pointer's own anchor."""
 import time
 import tkinter as tk
 from collections import deque
 
 import numpy as np
 
+from ..vision.features import anchor_point
 from . import theme
 
 TARGETS = ((.1, .1), (.9, .1), (.9, .9), (.1, .9), (.5, .5))
@@ -25,7 +26,7 @@ def fit_region(samples):
         span.append(slope)
     region = np.r_[origin, np.add(origin, span)]
     if np.any(region < 0) or np.any(region > 1):
-        raise ValueError("Keep your fingertip farther inside the camera view.")
+        raise ValueError("Keep your hand farther inside the camera view.")
     if np.max(np.abs((points - origin) / span - targets)) > .12:
         raise ValueError("The five positions did not line up consistently.")
     return region.tolist()
@@ -72,7 +73,8 @@ class ReachDialog(tk.Frame):
         c.create_text(w/2, h*.70, text=f"Reach {len(self.points)+1} of 5",
                       fill=theme.TEXT, font=theme.font(19, "bold"))
         c.create_text(w/2, h*.77, width=w*.8, justify="center", fill=theme.TEXT,
-                      text="The green ring follows your fingertip. Reach comfortably toward the purple dot.\n"
+                      text="The green ring follows your index knuckle, the point that steers the cursor. "
+                           "Reach comfortably toward the purple dot.\n"
                            "The ring can fall short of the dot. Hold still, then click the dot or press Space.")
         c.create_text(w/2, h*.84, text=self.message, fill=theme.WARN, width=w*.8)
 
@@ -85,7 +87,8 @@ class ReachDialog(tk.Frame):
             if feat is None:
                 self.recent.clear()
             else:
-                self.recent.append((now, feat.index_tip[:2].copy(), snap.status.handedness))
+                point = anchor_point(feat, self.app.settings.pointer.anchor)
+                self.recent.append((now, point, snap.status.handedness))
         while self.recent and now - self.recent[0][0] > .55:
             self.recent.popleft()
         c = self.canvas
@@ -104,7 +107,7 @@ class ReachDialog(tk.Frame):
         now = time.monotonic()
         if (len(self.recent) < 5 or now - self.recent[-1][0] > .15
                 or self.recent[-1][0] - self.recent[0][0] < .25):
-            self.message = self.app.runtime.error or "Show your index finger and hold still briefly."
+            self.message = self.app.runtime.error or "Show your hand and hold still briefly."
         else:
             positions = np.array([p for _, p, _ in self.recent])
             if np.ptp(positions, axis=0).max() > .035 or len({h for _, _, h in self.recent}) > 1:

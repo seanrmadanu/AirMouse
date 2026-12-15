@@ -284,13 +284,64 @@ def test_pointer() -> None:
         for _ in range(12):
             step(0.45, 0.45, precision=mode)
         a = [e for e in cur.events if e.kind == "move"][-1].x
-        for x in np.linspace(0.45, 0.55, 20):
+        for x in np.linspace(0.45, 0.55, 40):
             step(x, 0.45, precision=mode)
         for _ in range(5):
             step(0.55, 0.45, precision=mode)
         travel[mode] = abs([e for e in cur.events if e.kind == "move"][-1].x - a)
     ratio = travel[True] / travel[False]
     check("precision mode slows the cursor", 0.2 < ratio < 0.5, f"{ratio:.2f}x")
+
+    # Absolute mapping: the hand position decides where the cursor can go.
+    mapper = pc.mapper
+    w = mapper.size[0]
+    expected = mapper.to_screen(0.55, 0.45)[0] - mapper.to_screen(0.45, 0.45)[0]
+    fine = travel[False] / expected
+    check("slow movement is scaled down for fine aiming",
+          0.35 < fine < 0.6, f"{fine:.2f} of hand travel")
+
+    pc.reset()
+    cur.location = lambda: (w / 2, 400.0)
+    for _ in range(10):
+        step(0.50, 0.45)
+    for x in np.linspace(0.50, 0.95, 8):           # a quick sweep past the region edge
+        step(x, 0.45)
+    for _ in range(10):
+        step(0.95, 0.45)
+    right = [e for e in cur.events if e.kind == "move"][-1].x
+    check("a quick sweep reaches the screen edge", right >= mapper.bounds[2] - 2, f"x={right:.0f}")
+
+    for x in np.linspace(0.95, 0.50, 60):           # slow return builds drift
+        step(x, 0.45)
+    for x in np.linspace(0.50, 0.30, 6):            # a fast move removes it
+        step(x, 0.45)
+    for x in np.linspace(0.30, 0.50, 6):
+        step(x, 0.45)
+    for _ in range(10):
+        step(0.50, 0.45)
+    home = mapper.to_screen(*F.anchor_point(F.extract(S.pose("point", center=(0.5, 0.45)), "Right")))[0]
+    back = [e for e in cur.events if e.kind == "move"][-1].x
+    check("fast movement pulls the cursor back under the hand",
+          abs(back - home) < 0.08 * w, f"{back - home:+.0f} pt")
+
+    pc.reset()
+    cur.location = lambda: (640.0, 400.0)
+    for _ in range(20):
+        step(0.50, 0.45)
+    aim = [e for e in cur.events if e.kind == "move"][-1]
+    for x in (0.505, 0.51, 0.515):                  # the hand jerks as the pinch forms
+        step(x, 0.45)
+    jerk = [e for e in cur.events if e.kind == "move"][-1].x - aim.x
+    pc.rewind(t[0])
+    last = [e for e in cur.events if e.kind == "move"][-1]
+    check("rewinding a click returns to the aim before the jerk",
+          jerk > 3 and abs(last.x - aim.x) < 1.0,
+          f"jerk {jerk:+.1f} pt, after rewind {last.x - aim.x:+.1f} pt")
+
+    knuckle = F.anchor_point(F.extract(S.pose("point", center=(0.5, 0.5)), "Right"))
+    pinched = F.anchor_point(F.extract(S.pose("pinch", center=(0.5, 0.5)), "Right"))
+    check("the knuckle anchor does not move when the index bends to pinch",
+          float(np.linalg.norm(knuckle - pinched)) < 1e-9)
 
 
 def test_snap_click() -> None:
@@ -305,7 +356,9 @@ def test_snap_click() -> None:
     check("approaching a clear button snaps immediately", snap.select((94, 114)) == help_target)
     check("wobble near a selected button retains it", snap.select((80, 115)) == help_target)
     check("aiming inside the next button switches", snap.select((126, 86)) == settings_target)
-    check("steering away releases the target", snap.select((60, 60)) is None)
+    check("steering away releases the target", snap.select((40, 40)) is None)
+    check("a small button within 30pt of the aim snaps",
+          snap.select((72, 116)) == help_target)
 
     st = Settings()
     st.control_enabled = True
