@@ -23,6 +23,11 @@ from .sequences import SequenceMatcher, SequenceRecorder
 
 #: Which fingertip each pinch channel watches.
 PINCH_CHANNELS = {"pinch": 1, "pinch2": 2, "pinch3": 3}
+#: Pinches that click: the cursor holds still while one of them is closed.
+CLICK_CHANNELS = ("pinch", "pinch2")
+#: A window grip needs both pinches to close within this long of each other,
+#: so a relaxed middle finger drifting toward the thumb cannot cancel a click.
+WINDOW_GRIP_WINDOW_S = 0.25
 
 
 @dataclass
@@ -222,6 +227,7 @@ class Engine:
             for name, finger in PINCH_CHANNELS.items():
                 eligible = P.pinch_eligible(feat, finger)
                 det = self.pinches[name]
+                was_closed = det.closed
                 if not det.closed:
                     self._pinch_origin[name] = anchor
                 moved = float(np.linalg.norm(anchor - self._pinch_origin[name])) / hand
@@ -229,6 +235,11 @@ class Engine:
                     float(feat.pinch[finger - 1]), t, eligible, moved,
                     snapped=name == "pinch" and self.pointer.snap.selected is not None,
                 )
+                if (det.closed and not was_closed and name in CLICK_CHANNELS
+                        and self.control_enabled and not self.active_modes.keys() & {"drag", "scroll"}):
+                    # Put the click back where the user aimed before the
+                    # fingers started closing.
+                    self.pointer.rewind(t)
 
             for ev in events:
                 if ev.kind == "enter" and ev.name.startswith("pose:"):
@@ -254,7 +265,7 @@ class Engine:
             self.pointer.update(
                 feat, t, dt,
                 freeze=not dragging and ("freeze" in modes or self._window_grip is not None
-                                         or self.pinches["pinch"].closed),
+                                         or any(self.pinches[c].closed for c in CLICK_CHANNELS)),
                 scroll="scroll" in modes,
                 precision="precision" in modes,
                 snapping=not dragging and not was_dragging,
@@ -290,14 +301,23 @@ class Engine:
             return False
         g = self.settings.gestures
         index, middle = feat.pinch[:2]
+        def released(gap: float, finger: int) -> bool:
+            # A curled finger resting near the thumb counts as released, or a
+            # dropped grip could wait forever and swallow every later pinch.
+            return gap > g.pinch_off or not P.pinch_eligible(feat, finger)
+
         if self._window_wait_open:
-            self._window_wait_open = not (index > g.pinch_off and middle > g.pinch_off)
+            self._window_wait_open = not (released(index, 1) and released(middle, 2))
             return True
 
         grip = self._window_grip
         if grip is None:
             if ("drag" in self.active_modes or max(index, middle) >= g.pinch_on
                     or not (P.pinch_eligible(feat, 1) and P.pinch_eligible(feat, 2))):
+                return False
+            # One pinch already held on its own is a click in progress.
+            if any(self.pinches[c].closed and t - self.pinches[c].closed_at > WINDOW_GRIP_WINDOW_S
+                   for c in CLICK_CHANNELS):
                 return False
             for detector in self.pinches.values():
                 detector.reset()
@@ -306,7 +326,7 @@ class Engine:
 
         if max(index, middle) > g.pinch_off:
             self._drop_window()
-            self._window_wait_open = not (index > g.pinch_off and middle > g.pinch_off)
+            self._window_wait_open = not (released(index, 1) and released(middle, 2))
         elif "window_drag" not in self.active_modes:
             moved = float(np.linalg.norm(palm - grip.origin)) / scale
             if grip.lookup is None and moved >= g.drag_move_hand:

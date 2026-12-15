@@ -169,3 +169,21 @@ def extract(landmarks: np.ndarray, handedness: str = "Unknown", score: float = 1
         palm_normal=normal, up_vector=up_vec, roll_deg=roll, scale=scale,
         handedness=handedness, score=score,
     )
+
+
+#: Pointer anchors. The index fingertip moves whenever the finger bends to
+#: pinch, so pointing with it drags the cursor off the button you meant to
+#: click. The index knuckle stays put while the finger and thumb close.
+ANCHORS = ("knuckle", "index", "palm")
+
+
+def anchor_point(feat: HandFeatures, anchor: str = "knuckle") -> np.ndarray:
+    """The 2D image point that steers the cursor for this anchor."""
+    if anchor == "index":
+        p = feat.raw[INDEX_TIP]
+    elif anchor == "palm":
+        p = feat.palm_center
+    else:
+        p = feat.raw[INDEX_MCP]
+    return np.array([float(p[0]), float(p[1])])
+

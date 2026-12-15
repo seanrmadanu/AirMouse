@@ -87,6 +87,10 @@ def pinch_eligible(feat: F.HandFeatures, finger: int) -> bool:
     # A curved index can touch the thumb with the other fingers still extended.
     if finger == 1 and any(feat.extended[2:]):
         return True
+    # Reaching the thumb bends the index well past "extended", especially with
+    # the other fingers folded. A fist folds it further still (curl near 1).
+    if finger == 1:
+        return bool(feat.curls[finger] < 0.80)
     return bool(feat.curls[finger] < 0.55)
 
 

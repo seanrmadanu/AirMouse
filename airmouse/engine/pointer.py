@@ -1,28 +1,34 @@
 """Driving the cursor from a tracked hand."""
 from __future__ import annotations
 
+from collections import deque
+
 import numpy as np
 
 from ..config import PointerSettings, GestureSettings
 from ..control.cursor import Cursor
 from ..control.screen import ScreenMapper
-from ..control.targets import TargetSnap
-from ..vision.features import HandFeatures, INDEX_TIP
+from ..control.targets import SnapTarget, TargetSnap
+from ..vision.features import HandFeatures, anchor_point
 from ..vision.filters import OneEuroFilter, StickyDeadzone
 
-#: Clutch offset ceiling, as a fraction of the screen. A clutch across the full
-#: active region legitimately needs an offset close to a whole screen width, so
-#: anything tighter than 1.0 yanks the cursor at the moment a freeze is released.
-MAX_OFFSET_FRACTION = 1.0
+#: How much cursor history to keep for rewinding a click, in seconds.
+HISTORY_S = 0.6
 
 
 class PointerController:
     """Maps a hand onto the cursor, with clutching, precision and scroll modes.
 
-    The offset is what makes freezing useful: while the cursor is frozen the
-    hand keeps moving, so on release the mapping is re-anchored to wherever the
-    hand now is instead of snapping the cursor across the screen. It is the
-    same trick as lifting a mouse off the desk.
+    The mapping is absolute at heart: the edges of the active region are the
+    edges of the screen, so the whole screen is always within reach. On top of
+    that, slow movements are scaled down (``fine_gain``) so small corrections
+    near a button do not overshoot, and fast movements remove the drift this
+    creates (``catch_up``), pulling the cursor back under the hand.
+
+    While the cursor is frozen the hand keeps moving, so on release the mapping
+    is re-anchored to wherever the hand now is instead of snapping the cursor
+    across the screen. It is the same trick as lifting a mouse off the desk,
+    and the next fast movement folds that offset back into the absolute map.
     """
 
     def __init__(self, settings: PointerSettings, gestures: GestureSettings,
@@ -36,62 +42,105 @@ class PointerController:
             settings.deadzone_px, settings.deadzone_min_px,
             settings.deadzone_slow_speed, settings.deadzone_fast_speed,
         )
-        self.offset = np.zeros(2)
+        self._virtual: np.ndarray | None = None   # unclamped-by-deadzone cursor aim
+        self._hand_prev: np.ndarray | None = None
+        self._speed = 0.0
         self._committed: np.ndarray | None = None
         self.scroll_sent = False
         self._scroll_ref: np.ndarray | None = None
         self._scroll_residue = np.zeros(2)
         self._was_frozen = False
-        self._pending_target: np.ndarray | None = None
         self.tracking = False
         self.snap = TargetSnap()
+        self._recenter_next = False
+        self._history: deque[tuple[float, np.ndarray, SnapTarget | None]] = deque()
 
     # ---- lifecycle -------------------------------------------------------
     def reset(self) -> None:
-        """Full reset, including the clutch offset.
-
-        Distinct from `on_hand_lost`, which deliberately keeps the offset so a
-        hand that briefly leaves the frame comes back to the same mapping. A
-        reset happens when control is released, and carrying a large stale
-        offset across that would put the cursor somewhere unexpected on re-arm.
-        """
+        """Full reset, including any clutch offset."""
         self.snap.clear()
         self.filter.reset()
         self.deadzone.reset()
-        self.offset[:] = 0
+        self._virtual = None
+        self._hand_prev = None
+        self._speed = 0.0
         self._committed = None
         self._scroll_ref = None
         self._scroll_residue[:] = 0
-        self._pending_target = None
+        self._history.clear()
         self.tracking = False
 
     def recenter(self) -> None:
-        """Drop the accumulated clutch offset."""
-        self.offset[:] = 0
+        """Put the cursor back under the hand's absolute position."""
         self.snap.clear()
         self.filter.reset()
         self.deadzone.reset()
+        self._virtual = None
+        self._hand_prev = None
         self._committed = None
+        self._recenter_next = True
 
     def on_hand_lost(self) -> None:
         self.snap.clear()
         self.filter.reset()
         self.deadzone.reset()
         self._scroll_ref = None
+        self._hand_prev = None
+        self._was_frozen = True
+        self._history.clear()
         self.tracking = False
+
+    @property
+    def offset(self) -> np.ndarray:
+        """How far the cursor sits from the hand's absolute screen position."""
+        if self._virtual is None or self._hand_prev is None:
+            return np.zeros(2)
+        return self._virtual - self.mapper.clamp(self._hand_prev)
+
+    # ---- click rewind ----------------------------------------------------
+    def rewind(self, t: float, lookback_s: float | None = None) -> None:
+        """Return the cursor to where it was just before a pinch began.
+
+        Fingers closing for a pinch move the hand, and that motion arrives a
+        frame or two before the pinch is recognised. Going back a short moment
+        puts the click where the user was aiming, including the snapped button.
+        """
+        if not self._history:
+            return
+        if lookback_s is None:
+            lookback_s = self.settings.freeze_on_click_ms / 1000.0
+        if lookback_s <= 0:
+            return
+        cutoff = t - lookback_s
+        chosen = self._history[0]
+        for entry in self._history:
+            if entry[0] <= cutoff:
+                chosen = entry
+            else:
+                break
+        _, pos, target = chosen
+        pos = pos.copy()
+        self.snap.selected = target
+        self._committed = pos
+        self._virtual = pos.copy()
+        self.deadzone.reset(pos)
+        self.cursor.move_to(float(pos[0]), float(pos[1]))
 
     # ---- helpers ---------------------------------------------------------
     def _anchor(self, feat: HandFeatures) -> np.ndarray:
-        if self.settings.anchor == "index":
-            p = feat.raw[INDEX_TIP]
-        else:
-            p = feat.palm_center
-        return np.array([float(p[0]), float(p[1])])
+        return anchor_point(feat, self.settings.anchor)
 
-    def _clamp_offset(self) -> None:
-        w, h = self.mapper.size
-        lim = np.array([w, h]) * MAX_OFFSET_FRACTION
-        self.offset = np.clip(self.offset, -lim, lim)
+    def _gain(self, precision: bool) -> tuple[float, float]:
+        """(gain, fastness) for the current hand speed."""
+        s = self.settings
+        span = max(s.full_speed - s.fine_speed, 1e-6)
+        fast = float(np.clip((self._speed - s.fine_speed) / span, 0.0, 1.0))
+        fine = float(np.clip(s.fine_gain, 0.05, 1.0))
+        gain = fine + (1.0 - fine) * fast
+        if precision:
+            gain *= s.precision_factor
+            fast = 0.0
+        return gain, fast
 
     # ---- main update -----------------------------------------------------
     def update(
@@ -107,69 +156,78 @@ class PointerController:
         self.scroll_sent = False
         if feat is None:
             self.on_hand_lost()
-            self._was_frozen = freeze
             return
 
         # Two-finger scrolling follows whole-hand travel as the fingers extend.
         anchor = feat.palm_center[:2] if scroll else self._anchor(feat)
-        mapped = self.mapper.to_screen(anchor[0], anchor[1])
+        mapped = self.mapper.to_screen(anchor[0], anchor[1], clip=False)
         smooth = self.filter(mapped, t)
 
         if scroll:
             self.snap.clear()
-            self._do_scroll(smooth, dt)
-            self._reanchor_pending(smooth)
+            self._do_scroll(self.mapper.clamp(smooth), dt)
+            self._hold(smooth)
             return
         self._scroll_ref = None
 
         if freeze:
-            self._reanchor_pending(smooth)
-            self._was_frozen = True
+            self._hold(smooth)
             self.tracking = True
             return
 
-        if self._was_frozen or self._committed is None:
-            # Re-anchor so releasing a freeze does not teleport the cursor.
+        if self._was_frozen or self._virtual is None or self._hand_prev is None:
             self._reanchor(smooth)
-            self._was_frozen = False
 
-        gain = self.settings.pointer_gain
-        if precision:
-            gain *= self.settings.precision_factor
-        if self._pending_target is not None:
-            self.offset += (smooth - self._pending_target) * (gain - 1.0)
-
-        self._pending_target = smooth
-        self._clamp_offset()
-        target = self.mapper.clamp(smooth + self.offset)
-        # Discard overshoot so reversing at a screen edge responds immediately.
-        self.offset = target - smooth
-        pos = self.deadzone(target, dt)
-        pos = self.mapper.clamp(pos)
+        delta = smooth - self._hand_prev
+        self._hand_prev = smooth
+        inst = float(np.linalg.norm(delta)) / max(dt, 1e-4)
+        self._speed = 0.55 * self._speed + 0.45 * inst
+        gain, fast = self._gain(precision)
+        virtual = self._virtual + delta * gain
+        if fast > 0:
+            # Fast travel pulls the cursor back under the hand, so slow-motion
+            # drift never leaves part of the screen out of reach.
+            home = self.mapper.clamp(smooth)
+            keep = max(0.0, 1.0 - self.settings.catch_up * fast * dt)
+            virtual = home + (virtual - home) * keep
+        virtual = self.mapper.clamp(virtual)
+        self._virtual = virtual
+        pos = self.mapper.clamp(self.deadzone(virtual, dt))
         if snapping:
-            # Keep the filtered aim independent of the displayed snap so the
-            # user's hand can steer out of the attraction area.
+            # The aim stays independent of the displayed snap so the user's
+            # hand can steer out of the attraction area.
             snap = self.snap.select((float(pos[0]), float(pos[1])))
             if snap is not None:
                 pos = self.mapper.clamp(np.asarray(snap.center))
         else:
             self.snap.clear()
-        self._committed = pos
-        self.cursor.move_to(float(pos[0]), float(pos[1]))
+        self._commit(pos, t)
         self.tracking = True
 
-    def _reanchor(self, smooth: np.ndarray) -> None:
-        current = self._committed
-        if current is None:
-            current = np.array(self.cursor.location())
-        self.offset = current - smooth
-        self._clamp_offset()
-        self.deadzone.reset(current)
-        self._pending_target = smooth
+    def _commit(self, pos: np.ndarray, t: float) -> None:
+        self._committed = pos
+        self._history.append((t, pos.copy(), self.snap.selected))
+        while self._history and t - self._history[0][0] > HISTORY_S:
+            self._history.popleft()
+        self.cursor.move_to(float(pos[0]), float(pos[1]))
 
-    def _reanchor_pending(self, smooth: np.ndarray) -> None:
-        """Remember where the hand is so the next active frame re-anchors to it."""
-        self._pending_target = smooth
+    def _reanchor(self, smooth: np.ndarray) -> None:
+        if self._recenter_next:
+            current = self.mapper.clamp(smooth)
+            self._recenter_next = False
+        else:
+            current = self._committed
+            if current is None:
+                current = np.array(self.cursor.location(), dtype=float)
+        self._virtual = self.mapper.clamp(np.asarray(current, dtype=float))
+        self.deadzone.reset(self._virtual)
+        self._hand_prev = smooth
+        self._speed = 0.0
+        self._was_frozen = False
+
+    def _hold(self, smooth: np.ndarray) -> None:
+        """Keep the cursor still; the next active frame re-anchors to the hand."""
+        self._hand_prev = smooth
         self._was_frozen = True
 
     # ---- scrolling -------------------------------------------------------

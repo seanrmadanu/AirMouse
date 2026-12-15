@@ -67,13 +67,18 @@ class ScreenMapper:
         x0, y0, x1, y1 = self.bounds
         return (x1 - x0, y1 - y0)
 
-    def to_screen(self, nx: float, ny: float) -> np.ndarray:
-        """Normalised camera point (0..1) -> global screen point, clamped."""
+    def to_screen(self, nx: float, ny: float, clip: bool = True) -> np.ndarray:
+        """Normalised camera point (0..1) -> global screen point.
+
+        With ``clip=False`` a hand beyond the region maps past the screen edge,
+        which lets the pointer keep travelling until it reaches the edge.
+        """
         rx0, ry0, rx1, ry1 = self.region
         u = (nx - rx0) / max(rx1 - rx0, 1e-6)
         v = (ny - ry0) / max(ry1 - ry0, 1e-6)
-        u = float(np.clip(u, 0.0, 1.0))
-        v = float(np.clip(v, 0.0, 1.0))
+        if clip:
+            u = float(np.clip(u, 0.0, 1.0))
+            v = float(np.clip(v, 0.0, 1.0))
         x0, y0, x1, y1 = self.bounds
         return np.array([x0 + u * (x1 - x0), y0 + v * (y1 - y0)])
 

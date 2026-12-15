@@ -90,6 +90,10 @@ class PinchDetector:
         self.last_duration = 0.0
         self.last_movement = 0.0
 
+    @property
+    def closed_at(self) -> float:
+        return self._closed_at
+
     def reset(self) -> None:
         self.closed = self.holding = False
         self._tap_streak = 0

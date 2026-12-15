@@ -32,10 +32,16 @@ MODEL_URL = (
 #: installs. A saved config overrides code defaults key by key, so without this
 #: a tuning fix is silently cancelled by whatever the user already has on disk -
 #: the fix ships, and nothing changes for exactly the people who needed it.
-SETTINGS_VERSION = 5
+SETTINGS_VERSION = 6
 
 #: Per-version keys to drop when upgrading, so the new default takes effect.
 STALE_ON_UPGRADE: dict[int, dict[str, tuple[str, ...]]] = {
+    # The pointer now steers from the index knuckle with absolute mapping, so a
+    # reach fitted to the fingertip and the old 2x relative gain no longer
+    # apply. Pinch values saved from a firm-pinch calibration sat below a
+    # normal fingertip touch and stopped every click.
+    6: {"pointer": ("anchor", "region", "pointer_gain", "deadzone_px", "freeze_on_click_ms"),
+        "gestures": ("pinch_on", "pinch_off", "pinch_zero")},
     3: {"pointer": ("anchor",)},
     2: {"gestures": ("pinch_on", "pinch_off", "click_max_ms", "drag_move_px")},
 }
@@ -103,33 +109,45 @@ class CameraSettings:
 class PointerSettings:
     mode: str = "absolute"       # "absolute" | "relative"
     # Active region of the frame mapped to the whole screen (normalised 0..1).
-    region: list = field(default_factory=lambda: [0.22, 0.18, 0.78, 0.72])
-    anchor: str = "index"         # "palm" | "index"
+    # Fitted by Settings -> Calibrate reach; this default suits a hand about an
+    # arm's length from a laptop camera.
+    region: list = field(default_factory=lambda: [0.22, 0.26, 0.78, 0.78])
+    # "knuckle" (index knuckle) | "index" (fingertip) | "palm". The knuckle
+    # stays still while the finger bends to pinch, so clicks land where aimed.
+    anchor: str = "knuckle"
     # One Euro filter: lower mincutoff = smoother at rest, higher beta = snappier on fast moves.
     # One Euro filter, applied in screen pixels (tuned by sweep, see docs).
     smoothing_mincutoff: float = 1.0
     smoothing_beta: float = 0.03
-    pointer_gain: float = 2.0
-    relative_gain: float = 2.6
+    # The hand maps onto the screen absolutely: the edges of the region are the
+    # edges of the screen. Slow movements are scaled down by fine_gain for
+    # precise aiming; fast ones catch the cursor back up to the hand.
+    fine_gain: float = 0.45
+    fine_speed: float = 250.0        # screen points/s at or below which fine_gain applies
+    full_speed: float = 1100.0       # screen points/s at or above which movement is 1:1
+    catch_up: float = 5.0            # per second, how quickly a fast move removes drift
+    pointer_gain: float = 1.0        # legacy, unused    relative_gain: float = 2.6
     precision_factor: float = 0.35   # cursor speed multiplier in precision mode
     # Velocity-adaptive deadzone: wide while aiming, ~0 while travelling.
-    deadzone_px: float = 16.0
+    deadzone_px: float = 6.0
     deadzone_min_px: float = 1.0
     deadzone_slow_speed: float = 60.0
     deadzone_fast_speed: float = 400.0
-    freeze_on_click_ms: int = 180    # hold cursor still around a click so it lands where aimed
+    # When a pinch closes, the cursor goes back to where it was this long ago,
+    # before the fingers started moving, so the click lands where you aimed.
+    freeze_on_click_ms: int = 150
 
 
 @dataclass
 class GestureSettings:
     pose_hold_ms: int = 120          # a pose must be stable this long to count as "held"
-    # Thumb-to-fingertip distance in palm lengths. These must sit well below a
-    # closed fist (~0.40) and below a merely fingers-near-each-other hand (~0.35),
-    # or the pinch latches closed on a shape that is not a pinch and never
-    # reopens - which silently kills every tap. Run `airmouse calibrate` to set
-    # these from your own hand.
-    pinch_on: float = 0.26           # close the pinch below this
-    pinch_off: float = 0.38          # hysteresis: reopen above this
+    # Thumb-to-fingertip distance in palm lengths. A recorded fingertip touch
+    # measured 0.25-0.33 and a slightly open hand 0.46-0.51, so closing must
+    # accept the whole touch range. A fist (~0.40) is kept out by the pose
+    # check in poses.pinch_eligible, not by this gap. `airmouse calibrate` and
+    # the sliders under the camera tune these for one hand and camera.
+    pinch_on: float = 0.35           # close the pinch below this
+    pinch_off: float = 0.44          # hysteresis: reopen above this
     pinch_zero: float = 0.0          # measured fingertip contact for the live display
     # A drag is a pinch you move during. This is only the fallback for a pinch
     # held still: generous, because pinching in the air is far slower than
