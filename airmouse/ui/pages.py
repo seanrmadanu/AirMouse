@@ -870,9 +870,9 @@ class HelpPage(Page):
         hb = tk.Frame(howto, bg=theme.PANEL)
         hb.pack(fill="x", padx=16, pady=14)
         for title, text in [
-            ("Move", "Your index knuckle steers the cursor, so bending the finger to pinch "
-                     "does not move it. Slow movements are scaled down for fine aiming; a "
-                     "quick sweep reaches any edge. Near a button, the cursor snaps onto it."),
+            ("Move", "Point with your index fingertip. Slow movements are scaled down for "
+                     "fine aiming; a quick sweep reaches any edge. Near a button, the cursor "
+                     "snaps onto it, and holds still while you pinch."),
             ("Click", "Touch your thumb and index finger together. The click lands where the "
                       "cursor was just before your fingers moved. Two quick pinches is a "
                       "double click; thumb to middle finger is a right click."),
@@ -880,7 +880,8 @@ class HelpPage(Page):
                      "Open your fingers to release."),
             ("Move window", "Aim at a window’s title bar. Touch thumb, index and middle fingertips "
                             "together, then move your hand. Open your fingers to drop the window."),
-            ("Scroll", "Hold two fingers up and move your hand. The page follows your hand."),
+            ("Scroll", "Hold index and middle together and point them up to scroll up, or "
+                       "down to scroll down. Tilt further to scroll faster; level stops."),
             ("Reposition", "Make a fist to park the cursor, move your hand somewhere "
                            "comfortable, then open up again - like lifting a mouse."),
             ("Fine aim", "Index and pinky up slows the cursor right down."),

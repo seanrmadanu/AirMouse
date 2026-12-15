@@ -33,8 +33,8 @@ Run `./airmouse.command doctor` for the same check in the terminal.
 
 ## The default gestures
 
-Your index knuckle steers the cursor. It stays still while the finger bends to
-pinch, so a click doesn't drag the cursor onto a neighboring button. The hand
+Your index fingertip steers the cursor. While thumb and index are closing, the
+cursor holds still, so a click doesn't drag it onto a neighboring button. The hand
 maps onto the screen absolutely: slow movements are scaled down for fine aiming,
 and a quick sweep always reaches the screen edges. When the cursor comes within
 about 30 points of a button, link, tab or menu item, it snaps to the center and
@@ -48,7 +48,7 @@ your fingers started to close.
 | Hold thumb and index together and move your hand | Left-button drag. Start on an empty area of the desktop to draw a selection box. |
 | Touch thumb and middle, then open | Right click |
 | Aim at an exposed title bar, touch thumb, index, and middle together, then move | Move a window. Open either finger to drop it. |
-| Hold up index and middle and move your hand | Scroll |
+| Index and middle together, pointing up or down | Scroll up or down. Tilt further to scroll faster. Level or toward the camera stops. |
 | Make a fist | Park the cursor while you reposition your hand |
 | Hold up index and pinky | Slow the cursor for precise movement |
 

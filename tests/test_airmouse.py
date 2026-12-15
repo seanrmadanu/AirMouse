@@ -359,6 +359,26 @@ def test_snap_click() -> None:
     check("steering away releases the target", snap.select((40, 40)) is None)
     check("a small button within 30pt of the aim snaps",
           snap.select((72, 116)) == help_target)
+    row = [SnapTarget(f"B{i}", (100 + 40 * i, 300, 130 + 40 * i, 324)) for i in range(4)]
+    hop = TargetSnap()
+    hop.local_targets = tuple(row)
+    hop.select((115, 312))
+    check("moving just past a button hops to its neighbor",
+          hop.select((136, 312)) == row[1], str(hop.selected))
+
+    section("Pointed scrolling")
+    st = Settings()
+    pc = PointerController(st.pointer, st.gestures, ScreenMapper(st.pointer.region), Cursor(dry_run=True))
+    up = pc.scroll_rate(F.extract(S.pose("peace"), "Right"))
+    down = pc.scroll_rate(F.extract(S.pose("peace", roll=180), "Right"))
+    level = pc.scroll_rate(F.extract(S.pose("peace", roll=90), "Right"))
+    toward = pc.scroll_rate(F.extract(S.pose("peace", pitch=-80), "Right"))
+    check("two fingers pointing up scroll up", up > 1000, f"{up:+.0f}/s")
+    check("two fingers pointing down scroll down", down < -1000, f"{down:+.0f}/s")
+    check("fingers held level do not scroll", level == 0, f"{level:+.0f}/s")
+    check("fingers aimed at the camera do not scroll", abs(toward) < 300, f"{toward:+.0f}/s")
+    tilt = pc.scroll_rate(F.extract(S.pose("peace", roll=40), "Right"))
+    check("a gentler tilt scrolls slower", 0 < tilt < up, f"{tilt:+.0f}/s")
 
     st = Settings()
     st.control_enabled = True
@@ -429,7 +449,7 @@ def test_click_reliability() -> None:
     g = old.gestures
     check("upgrading drops a firm-pinch calibration that blocked clicks",
           (g.pinch_on, g.pinch_off, g.pinch_zero) == (0.35, 0.44, 0.0)
-          and old.pointer.anchor == "knuckle", f"{g.pinch_on}/{g.pinch_off}")
+          and old.pointer.anchor == "index", f"{g.pinch_on}/{g.pinch_off}")
 
     detector = PinchDetector(on_below=g.pinch_on, off_above=g.pinch_off)
     samples = (0.52, 0.40, 0.31, 0.33, 0.29, 0.38, 0.48)
@@ -476,6 +496,22 @@ def test_click_reliability() -> None:
     check("the click lands where the cursor was before the fingers moved",
           len(presses) == 1 and abs(presses[0][0] - aim[0]) < 1.0,
           f"aim {aim[0]:.0f}, press {presses[0][0] if presses else None}")
+
+    # Fingertip pointing: the tip drifts as the finger bends toward the thumb.
+    cur.events.clear()
+    for _ in range(15):
+        feed("point", 0.6, index=0.75)
+    aim = cur.position
+    for gap, x in ((0.66, 0.61), (0.57, 0.62), (0.49, 0.63), (0.41, 0.64)):
+        feed("point", x, index=gap)
+    held = cur.position
+    feed("point", 0.645, index=0.30)
+    feed("point", 0.645, index=0.30)
+    feed("point", 0.645, index=0.60)
+    press = next((e.x for e in cur.events if e.kind == "press"), None)
+    check("the cursor holds while a pinch closes and clicks on the aim",
+          abs(held[0] - aim[0]) < 3 and press is not None and abs(press - aim[0]) < 3,
+          f"drift while closing {held[0] - aim[0]:+.1f}, press {press}")
 
     cur.events.clear()
     feed("point", 0.515, index=0.2, middle=0.8)
@@ -666,6 +702,7 @@ def test_engine() -> None:
     check("moving while pinched starts a drag", drag_seen)
 
     st2 = Settings(); st2.control_enabled = True
+    st2.gestures.scroll_style = "drag"
     cur2 = Cursor(dry_run=True)
     eng2 = Engine(st2, PoseLibrary(), BindingStore(), cur2, Keyboard(dry_run=True),
                   ScreenMapper(st2.pointer.region))

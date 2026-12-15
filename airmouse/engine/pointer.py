@@ -9,6 +9,7 @@ from ..config import PointerSettings, GestureSettings
 from ..control.cursor import Cursor
 from ..control.screen import ScreenMapper
 from ..control.targets import SnapTarget, TargetSnap
+from ..vision import features as F
 from ..vision.features import HandFeatures, anchor_point
 from ..vision.filters import OneEuroFilter, StickyDeadzone
 
@@ -165,7 +166,10 @@ class PointerController:
 
         if scroll:
             self.snap.clear()
-            self._do_scroll(self.mapper.clamp(smooth), dt)
+            if self.gestures.scroll_style == "point":
+                self._point_scroll(feat, dt)
+            else:
+                self._do_scroll(self.mapper.clamp(smooth), dt)
             self._hold(smooth)
             return
         self._scroll_ref = None
@@ -231,6 +235,40 @@ class PointerController:
         self._was_frozen = True
 
     # ---- scrolling -------------------------------------------------------
+    def scroll_rate(self, feat: HandFeatures) -> float:
+        """Scroll speed from where two joined fingers point: + is up, - is down.
+
+        The direction runs from the index and middle knuckles to their tips,
+        corrected for the camera's aspect ratio. Fingers held level or aimed
+        at the camera do not scroll; tilting them up or down scrolls that way,
+        faster the steeper the tilt.
+        """
+        raw = feat.raw
+        tips = (raw[F.INDEX_TIP] + raw[F.MIDDLE_TIP]) / 2
+        base = (raw[F.INDEX_MCP] + raw[F.MIDDLE_MCP]) / 2
+        v = (tips - base) * np.array([1.0, 0.75, 1.0])   # 4:3 frame -> square units
+        n = float(np.linalg.norm(v))
+        if n < 1e-6:
+            return 0.0
+        up = -float(v[1]) / n
+        start = float(np.clip(self.gestures.scroll_tilt, 0.05, 0.9))
+        amount = float(np.clip((abs(up) - start) / (0.92 - start), 0.0, 1.0))
+        return float(np.sign(up)) * amount ** 1.5 * self.gestures.scroll_speed
+
+    def _point_scroll(self, feat: HandFeatures, dt: float) -> None:
+        rate = self.scroll_rate(feat)
+        if rate == 0.0:
+            self._scroll_residue[:] = 0
+            return
+        # Positive wheel delta shows content further up the page.
+        sign = -1.0 if self.gestures.scroll_invert_y else 1.0
+        self._scroll_residue[1] += rate * sign * min(dt, 0.1)
+        step = float(np.trunc(self._scroll_residue[1]))
+        if step:
+            self._scroll_residue[1] -= step
+            self.cursor.scroll(dy=step)
+            self.scroll_sent = True
+
     def _do_scroll(self, smooth: np.ndarray, dt: float) -> None:
         if self._scroll_ref is None:
             self._scroll_ref = smooth.copy()

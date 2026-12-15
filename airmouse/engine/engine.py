@@ -115,6 +115,8 @@ class Engine:
 
         self.window_title_bar: Callable[[Point], Future[bool]] | None = None
         self._window_grip: WindowGrip | None = None
+        self._gap_prev: float | None = None
+        self._gap_speed = 0.0
         self._window_wait_open = False
         self.active_modes: dict[str, str] = {}      # mode -> binding id
         self.recent_actions: list[str] = []
@@ -192,6 +194,7 @@ class Engine:
         events: list[GestureEvent] = []
 
         if feat is None:
+            self._gap_prev = None
             self._drop_window()
             self.stabilizer.reset()
             self._stable_match = P.PoseMatch("none", 0)
@@ -266,10 +269,12 @@ class Engine:
             modes = {"window_drag"} if dragging else set()
         elif dragging:
             modes = {"drag"}
+        closing = self._pinch_closing(feat, dt)
         if self.control_enabled:
             self.pointer.update(
                 feat, t, dt,
                 freeze=not dragging and ("freeze" in modes or self._window_grip is not None
+                                         or closing
                                          or any(self.pinches[c].closed for c in CLICK_CHANNELS)),
                 scroll="scroll" in modes,
                 precision="precision" in modes,
@@ -281,6 +286,7 @@ class Engine:
             self.pointer.on_hand_lost()
 
         pinch_distance = float(feat.pinch[0])
+        self._gap_prev = pinch_distance
         self.status = EngineStatus(
             tracking=True, pose=stable.name, pose_label=stable.label if stable.name != "none" else "",
             confidence=stable.confidence, source=stable.source,
@@ -298,6 +304,24 @@ class Engine:
             note=self._feedback if t < self._feedback_until else "",
         )
         return self.status
+
+    def _pinch_closing(self, feat: HandFeatures, dt: float) -> bool:
+        """True while thumb and index are visibly moving together.
+
+        Pointing with the fingertip means the cursor would follow the finger
+        as it bends toward the thumb. Holding still while the gap is closing
+        fast keeps the click on what the user aimed at.
+        """
+        gap = float(feat.pinch[0])
+        if self._gap_prev is None:
+            self._gap_speed = 0.0
+        else:
+            inst = (gap - self._gap_prev) / max(dt, 1e-3)
+            self._gap_speed = 0.5 * self._gap_speed + 0.5 * inst
+        if self.settings.pointer.anchor != "index" or self.pinches["pinch"].closed:
+            return False
+        g = self.settings.gestures
+        return gap < g.pinch_off + 0.14 and self._gap_speed < -0.9
 
     def _window_gesture(self, feat: HandFeatures, palm: np.ndarray, scale: float, t: float) -> bool:
         """Reserve the two simultaneous pinches for a title-bar drag."""

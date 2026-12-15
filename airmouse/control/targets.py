@@ -13,9 +13,12 @@ import ApplicationServices as AX
 #: toolbar button the way a mouse can.
 SNAP_DISTANCE = 30.0
 #: Once snapped, the cursor stays on the control until the aim leaves it by this much.
-RELEASE_DISTANCE = 46.0
+RELEASE_DISTANCE = 36.0
 #: The nearest control must be this much closer than the next one to snap.
 AMBIGUITY_DISTANCE = 6.0
+#: Once past a snapped button's edge, the aim moves to a neighbor as soon as it
+#: is this much closer to the neighbor.
+HOP_MARGIN = 2.0
 PROBE_AGE = 0.25
 
 #: Roles that are clickable in their own right.
@@ -72,9 +75,16 @@ class TargetSnap:
             self._confirmed = now
         if (current is not None and current.distance(point) <= RELEASE_DISTANCE
                 and (current in targets or (not current.key and now - self._confirmed < PROBE_AGE))):
-            # A neighboring button takes over as soon as the aim is clearly in it.
-            if not (clear and nearest[0] == 0 and nearest[2] != current):
+            # A neighboring button takes over as soon as the aim is clearly
+            # closer to it, so hopping along a toolbar takes little travel.
+            others = [r for r in ranked if r[2] != current]
+            hop = (others and others[0][0] + HOP_MARGIN <= current.distance(point)
+                   and (len(others) == 1 or others[1][0] - others[0][0] >= AMBIGUITY_DISTANCE))
+            if not hop:
                 return current
+            self.selected = others[0][2]
+            self._confirmed = now
+            return self.selected
         self.selected = nearest[2] if clear and nearest[0] <= SNAP_DISTANCE else None
         if self.selected is not None:
             self._confirmed = now

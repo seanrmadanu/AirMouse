@@ -32,10 +32,15 @@ MODEL_URL = (
 #: installs. A saved config overrides code defaults key by key, so without this
 #: a tuning fix is silently cancelled by whatever the user already has on disk -
 #: the fix ships, and nothing changes for exactly the people who needed it.
-SETTINGS_VERSION = 6
+SETTINGS_VERSION = 7
 
 #: Per-version keys to drop when upgrading, so the new default takes effect.
 STALE_ON_UPGRADE: dict[int, dict[str, tuple[str, ...]]] = {
+    # Back to fingertip pointing (Sean wants to point precisely), with a hold
+    # while a pinch approaches instead of the knuckle; faster fine aim so
+    # hopping between buttons takes less travel; pointed scrolling.
+    7: {"pointer": ("anchor", "region", "fine_gain", "full_speed", "freeze_on_click_ms"),
+        "gestures": ("scroll_gain",)},
     # The pointer now steers from the index knuckle with absolute mapping, so a
     # reach fitted to the fingertip and the old 2x relative gain no longer
     # apply. Pinch values saved from a firm-pinch calibration sat below a
@@ -111,10 +116,11 @@ class PointerSettings:
     # Active region of the frame mapped to the whole screen (normalised 0..1).
     # Fitted by Settings -> Calibrate reach; this default suits a hand about an
     # arm's length from a laptop camera.
-    region: list = field(default_factory=lambda: [0.22, 0.26, 0.78, 0.78])
-    # "knuckle" (index knuckle) | "index" (fingertip) | "palm". The knuckle
-    # stays still while the finger bends to pinch, so clicks land where aimed.
-    anchor: str = "knuckle"
+    region: list = field(default_factory=lambda: [0.22, 0.18, 0.78, 0.72])
+    # "index" (fingertip) | "knuckle" (index knuckle) | "palm". The fingertip
+    # moves as the finger bends to pinch, so the cursor holds still while a
+    # pinch is closing and a click rewinds to before it started.
+    anchor: str = "index"
     # One Euro filter: lower mincutoff = smoother at rest, higher beta = snappier on fast moves.
     # One Euro filter, applied in screen pixels (tuned by sweep, see docs).
     smoothing_mincutoff: float = 1.0
@@ -122,9 +128,9 @@ class PointerSettings:
     # The hand maps onto the screen absolutely: the edges of the region are the
     # edges of the screen. Slow movements are scaled down by fine_gain for
     # precise aiming; fast ones catch the cursor back up to the hand.
-    fine_gain: float = 0.45
+    fine_gain: float = 0.6
     fine_speed: float = 250.0        # screen points/s at or below which fine_gain applies
-    full_speed: float = 1100.0       # screen points/s at or above which movement is 1:1
+    full_speed: float = 800.0       # screen points/s at or above which movement is 1:1
     catch_up: float = 5.0            # per second, how quickly a fast move removes drift
     pointer_gain: float = 1.0        # legacy, unused    relative_gain: float = 2.6
     precision_factor: float = 0.35   # cursor speed multiplier in precision mode
@@ -135,7 +141,7 @@ class PointerSettings:
     deadzone_fast_speed: float = 400.0
     # When a pinch closes, the cursor goes back to where it was this long ago,
     # before the fingers started moving, so the click lands where you aimed.
-    freeze_on_click_ms: int = 150
+    freeze_on_click_ms: int = 200
 
 
 @dataclass
@@ -159,7 +165,13 @@ class GestureSettings:
     # puts any sane pixel threshold down among the landmark noise.
     drag_move_hand: float = 0.40
     double_click_ms: int = 420       # gap between two pinches to count as a double click
-    scroll_gain: float = 3.2
+    # "point": two joined fingers pointing up scroll up, pointing down scroll
+    # down, and the steeper the point the faster. "drag": the content follows
+    # hand movement, like a trackpad swipe.
+    scroll_style: str = "point"
+    scroll_speed: float = 1400.0     # pixels/s at a fully vertical point
+    scroll_tilt: float = 0.40        # how far from level the fingers must tilt to scroll
+    scroll_gain: float = 3.2         # "drag" style only
     scroll_deadzone: float = 0.004
     scroll_invert_x: bool = False
     scroll_invert_y: bool = False
