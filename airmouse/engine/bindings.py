@@ -101,9 +101,9 @@ def default_bindings() -> list[Binding]:
            "Index and pinky up slows the cursor for fine targeting"),
         # A trackpad swipe moving left brings in what is to the right.
         _b("swipe_left", "swipe:left", [Action("key.shortcut", {"keys": "ctrl+right"})],
-           "Swipe three fingers right to left to go to the next desktop or full-screen app"),
+           "Swipe your open hand right to left to go to the next desktop or full-screen app"),
         _b("swipe_right", "swipe:right", [Action("key.shortcut", {"keys": "ctrl+left"})],
-           "Swipe three fingers left to right to go back"),
+           "Swipe your open hand left to right to go back"),
     ]
 
 

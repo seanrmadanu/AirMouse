@@ -25,9 +25,9 @@ from .sequences import SequenceMatcher, SequenceRecorder
 PINCH_CHANNELS = {"pinch": 1, "pinch2": 2, "pinch3": 3}
 #: Pinches that click: the cursor holds still while one of them is closed.
 CLICK_CHANNELS = ("pinch", "pinch2")
-#: Poses that swipe between desktops. Four is accepted because a thumb that is
-#: not quite tucked turns three fingers into four.
-SWIPE_POSES = {"three", "four"}
+#: Poses that swipe between desktops: a whole open hand waved sideways. Four is
+#: accepted because a thumb held against the palm reads as four fingers.
+SWIPE_POSES = {"open_palm", "four"}
 #: A window grip needs both pinches to close within this long of each other,
 #: so a relaxed middle finger drifting toward the thumb cannot cancel a click.
 WINDOW_GRIP_WINDOW_S = 0.25
@@ -253,7 +253,7 @@ class Engine:
                     # fingers started closing.
                     self.pointer.rewind(t)
 
-            # Three fingers swept sideways switches desktops, like the trackpad.
+            # An open hand swept sideways switches desktops, like the trackpad.
             # The raw pose counts too, so the sweep is not lost to stabilizing.
             events += self.swipe.update(
                 self._swipe_pose(match.name),

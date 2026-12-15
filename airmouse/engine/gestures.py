@@ -55,8 +55,8 @@ class PoseStabilizer:
 class SwipeDetector:
     """A quick sideways sweep of the hand while holding one pose.
 
-    Fires ``swipe:left`` or ``swipe:right`` once per sweep, like a three-finger
-    trackpad swipe. Direction is as the user sees it in the mirrored preview.
+    Fires ``swipe:left`` or ``swipe:right`` once per sweep, like a trackpad
+    swipe between desktops. Direction is as the user sees it in the mirrored preview.
     """
 
     def __init__(self, distance: float = 1.6, window_s: float = 0.40, cooldown_s: float = 0.30):

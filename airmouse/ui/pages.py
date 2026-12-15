@@ -38,9 +38,9 @@ def trigger_label(trigger: Trigger, library=None) -> str:
             return library.poses[name].label + "  (yours)"
         return P.LABELS.get(name, name.replace("_", " ").title())
     if key == "swipe:left":
-        return "Three-finger swipe ←"
+        return "Swipe open hand ←"
     if key == "swipe:right":
-        return "Three-finger swipe →"
+        return "Swipe open hand →"
     if key.startswith("seq:"):
         return "  ->  ".join(P.LABELS.get(p, p.replace("_", " ").title())
                              for p in trigger.poses)

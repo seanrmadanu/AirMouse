@@ -535,7 +535,7 @@ def test_click_reliability() -> None:
 
 
 def test_swipe() -> None:
-    section("Three-finger swipe")
+    section("Open-hand swipe")
     st = Settings()
     st.control_enabled = True
     cur, kb = Cursor(dry_run=True), Keyboard(dry_run=True)
@@ -548,22 +548,22 @@ def test_swipe() -> None:
             t += 1 / 30
             eng.process(F.extract(S.pose(pose, center=(x, 0.5)), "Right"), t)
 
-    hold("three", 0.7, 10)
+    hold("open_palm", 0.7, 10)
     before = cur.position
     for x in np.linspace(0.7, 0.3, 8):
-        hold("three", x)
-    hold("three", 0.3, 10)
+        hold("open_palm", x)
+    hold("open_palm", 0.3, 10)
     keys = [e.detail for e in kb.events]
-    check("three fingers swept right to left go to the next desktop", keys == ["ctrl+right"], str(keys))
+    check("an open hand swept right to left goes to the next desktop", keys == ["ctrl+right"], str(keys))
     check("the cursor stays put during a swipe", cur.position == before)
     kb.events.clear()
     for x in np.linspace(0.3, 0.7, 8):
-        hold("three", x)
+        hold("open_palm", x)
     check("sweeping back goes to the previous desktop",
           [e.detail for e in kb.events] == ["ctrl+left"], str([e.detail for e in kb.events]))
     kb.events.clear()
     for x in np.linspace(0.7, 0.35, 8):             # the hand drifts back, no pause
-        hold("three", x)
+        hold("open_palm", x)
     check("the return stroke right after a swipe does not swipe back", not kb.events,
           str([e.detail for e in kb.events]))
     kb.events.clear()
@@ -571,6 +571,11 @@ def test_swipe() -> None:
     for x in np.linspace(0.7, 0.3, 8):
         hold("point", x)
     check("pointing and moving does not swipe", not kb.events)
+    kb.events.clear()
+    hold("three", 0.7, 10)
+    for x in np.linspace(0.7, 0.3, 8):
+        hold("three", x)
+    check("three fingers no longer swipe", not kb.events)
 
     d = Path(tempfile.mkdtemp())
     old = BindingStore(path=d / "b.json")
