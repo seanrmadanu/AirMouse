@@ -17,7 +17,7 @@ from ..vision.features import HandFeatures
 from ..vision.library import PoseLibrary
 from .actions import Action, ActionRunner
 from .bindings import BindingStore
-from .gestures import GestureEvent, PinchDetector, PoseStabilizer
+from .gestures import GestureEvent, PinchDetector, PoseStabilizer, SwipeDetector
 from .pointer import PointerController
 from .sequences import SequenceMatcher, SequenceRecorder
 
@@ -25,6 +25,9 @@ from .sequences import SequenceMatcher, SequenceRecorder
 PINCH_CHANNELS = {"pinch": 1, "pinch2": 2, "pinch3": 3}
 #: Pinches that click: the cursor holds still while one of them is closed.
 CLICK_CHANNELS = ("pinch", "pinch2")
+#: Poses that swipe between desktops. Four is accepted because a thumb that is
+#: not quite tucked turns three fingers into four.
+SWIPE_POSES = {"three", "four"}
 #: A window grip needs both pinches to close within this long of each other,
 #: so a relaxed middle finger drifting toward the thumb cannot cancel a click.
 WINDOW_GRIP_WINDOW_S = 0.25
@@ -110,6 +113,7 @@ class Engine:
         }
         #: Where the palm sat when each pinch closed, to measure drag intent.
         self._pinch_origin = {name: np.zeros(2) for name in PINCH_CHANNELS}
+        self.swipe = SwipeDetector()
         self.sequences = SequenceMatcher(g.sequence_step_ms / 1000.0, g.sequence_window_ms / 1000.0)
         self.recorder: SequenceRecorder | None = None
 
@@ -249,6 +253,12 @@ class Engine:
                     # fingers started closing.
                     self.pointer.rewind(t)
 
+            # Three fingers swept sideways switches desktops, like the trackpad.
+            # The raw pose counts too, so the sweep is not lost to stabilizing.
+            events += self.swipe.update(
+                self._swipe_pose(match.name),
+                anchor[0] * 4 / 3, anchor[1], hand, t)
+
             for ev in events:
                 if ev.kind == "enter" and ev.name.startswith("pose:"):
                     self.sequences.on_pose_enter(ev.name.split(":", 1)[1], t)
@@ -274,7 +284,7 @@ class Engine:
             self.pointer.update(
                 feat, t, dt,
                 freeze=not dragging and ("freeze" in modes or self._window_grip is not None
-                                         or closing
+                                         or closing or self._swipe_pose(match.name)
                                          or any(self.pinches[c].closed for c in CLICK_CHANNELS)),
                 scroll="scroll" in modes,
                 precision="precision" in modes,
@@ -304,6 +314,9 @@ class Engine:
             note=self._feedback if t < self._feedback_until else "",
         )
         return self.status
+
+    def _swipe_pose(self, raw: str) -> bool:
+        return bool({raw, self.stabilizer.stable} & SWIPE_POSES)
 
     def _pinch_closing(self, feat: HandFeatures, dt: float) -> bool:
         """True while thumb and index are visibly moving together.

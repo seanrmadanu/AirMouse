@@ -534,6 +534,57 @@ def test_click_reliability() -> None:
           clicks == [("click", "left")], str(clicks))
 
 
+def test_swipe() -> None:
+    section("Three-finger swipe")
+    st = Settings()
+    st.control_enabled = True
+    cur, kb = Cursor(dry_run=True), Keyboard(dry_run=True)
+    eng = Engine(st, PoseLibrary(), BindingStore(), cur, kb)
+    t = 0.0
+
+    def hold(pose, x, frames=1):
+        nonlocal t
+        for _ in range(frames):
+            t += 1 / 30
+            eng.process(F.extract(S.pose(pose, center=(x, 0.5)), "Right"), t)
+
+    hold("three", 0.7, 10)
+    before = cur.position
+    for x in np.linspace(0.7, 0.3, 8):
+        hold("three", x)
+    hold("three", 0.3, 10)
+    keys = [e.detail for e in kb.events]
+    check("three fingers swept right to left go to the next desktop", keys == ["ctrl+right"], str(keys))
+    check("the cursor stays put during a swipe", cur.position == before)
+    kb.events.clear()
+    for x in np.linspace(0.3, 0.7, 8):
+        hold("three", x)
+    check("sweeping back goes to the previous desktop",
+          [e.detail for e in kb.events] == ["ctrl+left"], str([e.detail for e in kb.events]))
+    kb.events.clear()
+    for x in np.linspace(0.7, 0.35, 8):             # the hand drifts back, no pause
+        hold("three", x)
+    check("the return stroke right after a swipe does not swipe back", not kb.events,
+          str([e.detail for e in kb.events]))
+    kb.events.clear()
+    hold("point", 0.7, 10)
+    for x in np.linspace(0.7, 0.3, 8):
+        hold("point", x)
+    check("pointing and moving does not swipe", not kb.events)
+
+    d = Path(tempfile.mkdtemp())
+    old = BindingStore(path=d / "b.json")
+    old.bindings = [b for b in old.bindings if not b.ident.startswith("swipe")]
+    old.save()
+    check("existing setups gain the swipe gestures",
+          {"swipe_left", "swipe_right"} <= {b.ident for b in BindingStore.load(d / "b.json")})
+    store = BindingStore.load(d / "b.json")
+    store.remove("swipe_left")
+    store.save()
+    check("a deleted built-in gesture stays deleted",
+          "swipe_left" not in {b.ident for b in BindingStore.load(d / "b.json")})
+
+
 def test_window_grab() -> None:
     section("Three-fingertip window grab")
     settings = Settings()
@@ -629,7 +680,7 @@ def test_actions() -> None:
     check("valid action passes", validate(Action("url.open", {"url": "https://x.com"})) is None)
 
     store = BindingStore(path=Path(tempfile.mkdtemp()) / "b.json")
-    check("defaults cover the mouse", len(store) == 6, f"{len(store)} bindings")
+    check("defaults cover the mouse and desktop swipes", len(store) == 8, f"{len(store)} bindings")
     store.add(Binding("bad", Trigger("pose:four"),
                       [Action("key.shortcut", {"keys": "cmd+bogus"})], "Bad"))
     check("problems are surfaced", any("bogus" in p for p in store.problems()))
@@ -740,7 +791,7 @@ def test_engine() -> None:
 def main() -> int:
     print("AirMouse test suite (no camera, nothing real is touched)")
     for fn in (test_features, test_poses, test_library, test_filters, test_gestures,
-               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_window_grab, test_actions, test_engine):
+               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_swipe, test_window_grab, test_actions, test_engine):
         fn()
     print("\n" + "=" * 62)
     print(f"{len(PASS)} passed, {len(FAIL)} failed")

@@ -50,6 +50,8 @@ your fingers started to close.
 | Aim at an exposed title bar, touch thumb, index, and middle together, then move | Move a window. Open either finger to drop it. |
 | Index and middle together, pointing up or down | Scroll up or down. Tilt further to scroll faster. Level or toward the camera stops. |
 | Make a fist | Park the cursor while you reposition your hand |
+| Three fingers up, swept right to left | Next desktop or full-screen app (Control-→). Pause briefly before swiping again. |
+| Three fingers up, swept left to right | Previous desktop or full-screen app (Control-←) |
 | Hold up index and pinky | Slow the cursor for precise movement |
 
 The window grab uses the title bar of a window that macOS exposes. If AirMouse

@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
+import numpy as np
+
 
 @dataclass
 class GestureEvent:
@@ -48,6 +50,60 @@ class PoseStabilizer:
     @property
     def held_for(self) -> float:
         return self._since
+
+
+class SwipeDetector:
+    """A quick sideways sweep of the hand while holding one pose.
+
+    Fires ``swipe:left`` or ``swipe:right`` once per sweep, like a three-finger
+    trackpad swipe. Direction is as the user sees it in the mirrored preview.
+    """
+
+    def __init__(self, distance: float = 1.6, window_s: float = 0.40, cooldown_s: float = 0.30):
+        self.distance = distance        # palm lengths of sideways travel
+        self.window_s = window_s
+        self.cooldown_s = cooldown_s
+        self._track: list[tuple[float, float, float]] = []   # (t, x, y) in palm lengths
+        self._last_fire = -10.0
+        # After a swipe the hand has to come back. That return stroke must not
+        # count as a swipe the other way, so the next swipe waits until the hand
+        # pauses or leaves the pose - the air version of lifting your fingers.
+        self._armed = True
+        self._still_since: float | None = None
+
+    def reset(self) -> None:
+        self._track.clear()
+        self._armed = True
+        self._still_since = None
+
+    def update(self, active: bool, x: float, y: float, scale: float, t: float) -> list[GestureEvent]:
+        if not active:
+            self.reset()
+            return []
+        s = max(scale, 1e-6)
+        self._track.append((t, x / s, y / s))
+        while self._track and t - self._track[0][0] > self.window_s:
+            self._track.pop(0)
+        if len(self._track) >= 2:
+            (ta, xa, ya), (tb, xb, yb) = self._track[-2], self._track[-1]
+            speed = float(np.hypot(xb - xa, yb - ya)) / max(tb - ta, 1e-3)
+            if speed < 1.5:
+                self._still_since = t if self._still_since is None else self._still_since
+                if t - self._still_since >= 0.15:
+                    self._armed = True
+            else:
+                self._still_since = None
+        if not self._armed or t - self._last_fire < self.cooldown_s or len(self._track) < 3:
+            return []
+        t0, x0, y0 = self._track[0]
+        dx, dy = self._track[-1][1] - x0, self._track[-1][2] - y0
+        if abs(dx) >= self.distance and abs(dx) > 2.0 * abs(dy):
+            self._last_fire = t
+            self._armed = False
+            self._still_since = None
+            self._track.clear()
+            return [GestureEvent("swipe:left" if dx < 0 else "swipe:right", "fire", t)]
+        return []
 
 
 class PinchDetector:

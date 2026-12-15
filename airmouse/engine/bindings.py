@@ -99,6 +99,11 @@ def default_bindings() -> list[Binding]:
            "Make a fist to park the cursor and reposition your hand"),
         _b("precision", "pose:horns", [Action("pointer.precision")],
            "Index and pinky up slows the cursor for fine targeting"),
+        # A trackpad swipe moving left brings in what is to the right.
+        _b("swipe_left", "swipe:left", [Action("key.shortcut", {"keys": "ctrl+right"})],
+           "Swipe three fingers right to left to go to the next desktop or full-screen app"),
+        _b("swipe_right", "swipe:right", [Action("key.shortcut", {"keys": "ctrl+left"})],
+           "Swipe three fingers left to right to go back"),
     ]
 
 
@@ -106,6 +111,7 @@ class BindingStore:
     def __init__(self, bindings: list[Binding] | None = None, path: Path | None = None):
         self.path = path or config.BINDINGS_PATH
         self.bindings: list[Binding] = list(bindings) if bindings is not None else default_bindings()
+        self.removed_builtins: list[str] = []
 
     # ---- persistence -----------------------------------------------------
     @classmethod
@@ -116,13 +122,21 @@ class BindingStore:
         try:
             raw = json.loads(path.read_text())
             items = [Binding.from_dict(d) for d in raw.get("bindings", [])]
-            return cls(items, path=path) if items else cls(path=path)
+            if not items:
+                return cls(path=path)
+            # Built-in gestures added in a later version join existing setups.
+            known = {b.ident for b in items} | set(raw.get("removed_builtins", []))
+            items += [b for b in default_bindings() if b.ident not in known]
+            store = cls(items, path=path)
+            store.removed_builtins = list(raw.get("removed_builtins", []))
+            return store
         except (OSError, json.JSONDecodeError, KeyError, TypeError):
             return cls(path=path)
 
     def save(self) -> None:
         config.ensure_home()
-        payload = {"version": 1, "bindings": [b.to_dict() for b in self.bindings]}
+        payload = {"version": 1, "bindings": [b.to_dict() for b in self.bindings],
+                   "removed_builtins": self.removed_builtins}
         tmp = self.path.with_suffix(self.path.suffix + ".tmp")
         tmp.write_text(json.dumps(payload, indent=2))
         tmp.replace(self.path)
@@ -130,6 +144,7 @@ class BindingStore:
     def restore_defaults(self) -> None:
         custom = [b for b in self.bindings if not b.builtin]
         self.bindings = default_bindings() + custom
+        self.removed_builtins = []
 
     # ---- queries ---------------------------------------------------------
     def __iter__(self):
@@ -169,6 +184,8 @@ class BindingStore:
 
     def remove(self, ident: str) -> bool:
         n = len(self.bindings)
+        if any(b.ident == ident and b.builtin for b in self.bindings):
+            self.removed_builtins.append(ident)
         self.bindings = [b for b in self.bindings if b.ident != ident]
         return len(self.bindings) != n
 
