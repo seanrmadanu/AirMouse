@@ -97,17 +97,46 @@ def two_fingers_up(feat: F.HandFeatures) -> bool:
     _, index, middle, ring, pinky = feat.curls
     folded = (ring + pinky) / 2
     return bool(index < 0.35 and middle < 0.35 and folded > 0.38
-                and folded - max(index, middle) > 0.20)
+                and folded - max(index, middle) > 0.25)
 
 
 def two_fingers_still_up(feat: F.HandFeatures) -> bool:
     """Looser test for a hand already showing two fingers.
 
-    Pointed down or at the camera the fingers foreshorten and hide the others,
-    so the measured curls wander well past the limits for starting.
+    Pointed at the camera the fingers foreshorten and hide the others,
+    so the measured curls wander well past the limits for starting. They wander
+    together: a middle finger far more bent than the index has gone down, and with all four
+    bent alike it is an open hand seen side-on.
     """
     _, index, middle, ring, pinky = feat.curls
-    return bool(index < 0.55 and middle < 0.55 and (ring + pinky) / 2 > 0.25)
+    folded = (ring + pinky) / 2
+    return bool(index < 0.55 and middle < 0.55 and middle - index < 0.30
+                and folded > 0.35 and folded - max(index, middle) > 0.15)
+
+
+def two_finger_rise(feat: F.HandFeatures) -> float:
+    """Where index and middle point together: +1 straight up, -1 straight down.
+
+    Runs from the knuckles to the tips in square units (the frame is 4:3).
+    Zero is level, or aimed at the camera.
+    """
+    raw = feat.raw
+    v = (raw[F.INDEX_TIP] + raw[F.MIDDLE_TIP]
+         - raw[F.INDEX_MCP] - raw[F.MIDDLE_MCP]) * np.array([1.0, 0.75, 1.0])
+    n = float(np.linalg.norm(v))
+    return -float(v[1]) / n if n > 1e-6 else 0.0
+
+
+def two_fingers_down(feat: F.HandFeatures, already: bool = False) -> bool:
+    """Index and middle pointed at the floor.
+
+    The hand then hides its own ring finger, pinky and thumb. Recorded frames
+    show them guessed as straight and touching the thumb, so the shape reads as
+    "four" or a pinch. Only the two visible fingers can be trusted, and no
+    other gesture points them down.
+    """
+    curl, drop = (0.45, 0.45) if already else (0.30, 0.70)
+    return bool(max(feat.curls[1], feat.curls[2]) < curl and two_finger_rise(feat) < -drop)
 
 
 def finger_spread(feat: F.HandFeatures) -> float:

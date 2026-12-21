@@ -10,6 +10,7 @@ from ..control.cursor import Cursor
 from ..control.screen import ScreenMapper
 from ..control.targets import SnapTarget, TargetSnap
 from ..vision import features as F
+from ..vision import poses as P
 from ..vision.features import HandFeatures, anchor_point
 from ..vision.filters import OneEuroFilter, StickyDeadzone
 
@@ -243,14 +244,7 @@ class PointerController:
         at the camera do not scroll; tilting them up or down scrolls that way,
         faster the steeper the tilt.
         """
-        raw = feat.raw
-        tips = (raw[F.INDEX_TIP] + raw[F.MIDDLE_TIP]) / 2
-        base = (raw[F.INDEX_MCP] + raw[F.MIDDLE_MCP]) / 2
-        v = (tips - base) * np.array([1.0, 0.75, 1.0])   # 4:3 frame -> square units
-        n = float(np.linalg.norm(v))
-        if n < 1e-6:
-            return 0.0
-        up = -float(v[1]) / n
+        up = P.two_finger_rise(feat)
         start, full = float(np.clip(self.gestures.scroll_tilt, 0.05, 0.9)), 0.92
         if up < 0:
             # A wrist bends down less far than up, so down needs less tilt.

@@ -699,6 +699,74 @@ def test_scroll_down_rough_tracking() -> None:
     check("taking the hand away stops the scroll", len([e for e in cur.events if e.kind == "scroll"]) == n)
 
 
+def test_scroll_down_hidden_fingers() -> None:
+    section("Scrolling down with the other fingers hidden")
+    # Measured from a recorded hand: pointed down, the folded ring finger and
+    # pinky read as straight and the thumb as touching, like "four" or a pinch.
+    def run():
+        st = Settings()
+        st.control_enabled = True
+        cur = Cursor(dry_run=True)
+        cur.location = lambda: (600.0, 400.0)
+        keys = Keyboard(dry_run=True)
+        eng = Engine(st, PoseLibrary(), BindingStore(), cur, keys)
+        rng = np.random.default_rng(7)
+        t = 0.0
+        for _ in range(20):
+            t += 1 / 30
+            eng.process(F.extract(S.pose("point", center=(0.6, 0.6)), "Right"), t)
+        n = len(cur.events)
+        aim = cur.position
+        for i in range(150):
+            t += 1 / 30
+            f = F.extract(S.pose("four", center=(0.6, 0.4), roll=172), "Right")
+            f.curls = np.clip(np.array([0.5, 0.08, 0.07, 0.18, 0.27]) + rng.normal(0, 0.05, 5), 0, 1)
+            f.pinch[:2] = np.array([0.20, 0.30]) + rng.normal(0, 0.12, 2)
+            eng.process(f, t)
+        return cur, keys, aim, cur.events[n:], eng, t
+
+    cur, keys, aim, events, eng, t = run()
+    dy = [e.dy for e in events if e.kind == "scroll"]
+    check("five seconds of pointing down scrolls down throughout", len(dy) > 135 and max(dy) < 0,
+          f"{len(dy)} of 150 frames")
+    check("with no clicks", not [e for e in events if e.kind == "press"])
+    check("no cursor movement", cur.position == aim)
+    check("and no window switching", not keys.events)
+    n = len(cur.events)
+    for _ in range(30):
+        t += 1 / 30
+        eng.process(F.extract(S.pose("point", center=(0.6, 0.6)), "Right"), t)
+    check("pointing again ends the scroll",
+          not [e for e in cur.events[n + 10:] if e.kind == "scroll"])
+    f = F.extract(S.pose("four", center=(0.6, 0.6)), "Right")
+    check("an upright hand is not mistaken for it", not P.two_fingers_down(f) and not P.two_fingers_down(f, True))
+
+
+def test_pointing_glitches() -> None:
+    section("Glitches while pointing with the thumb tucked")
+    st = Settings()
+    st.control_enabled = True
+    cur = Cursor(dry_run=True)
+    cur.location = lambda: (600.0, 400.0)
+    eng = Engine(st, PoseLibrary(), BindingStore(), cur, Keyboard(dry_run=True))
+    t, held = 0.0, 0
+    for i in range(90):
+        t += 1 / 30
+        f = F.extract(S.pose("point", center=(0.5 + 0.002 * i, 0.6)), "Right")
+        # Recorded: one frame shows the middle finger up, another the thumb away.
+        f.curls = np.array([0.4, 0.05, 0.54, 0.62, 0.56])
+        f.pinch[:2] = 1.4, 0.24
+        if i == 40:
+            f.curls[2] = 0.10
+            f.pinch[1] = 1.89
+        if i == 60:
+            f.pinch[1] = 0.86
+        s = eng.process(f, t)
+        held += i > 50 and s.two_fingers
+    check("a glitch frame does not leave the cursor held", held == 0, f"{held} frames")
+    check("nor right-click", not [e for e in cur.events if e.kind in ("press", "click")])
+
+
 def test_primary_hand() -> None:
     section("Mouse hand")
     from airmouse.vision.primary import PrimaryHand
@@ -883,6 +951,7 @@ def test_window_grab() -> None:
     feed(0.10, 0.10, 0.65)
     feed(0.10, 0.10, 0.66)
     feed(0.8, 0.8)
+    feed(0.8, 0.8)
     check("a grip away from a title bar sends no mouse button event",
           all(event.kind == "move" for event in cursor.events))
 
@@ -1031,7 +1100,7 @@ def test_engine() -> None:
 def main() -> int:
     print("AirMouse test suite (no camera, nothing real is touched)")
     for fn in (test_features, test_poses, test_library, test_filters, test_gestures,
-               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_partial_release, test_index_only_pointing, test_two_fingers, test_scroll_down_rough_tracking, test_primary_hand, test_arrow_shortcuts, test_swipe, test_window_grab, test_actions, test_engine):
+               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_partial_release, test_index_only_pointing, test_two_fingers, test_scroll_down_rough_tracking, test_scroll_down_hidden_fingers, test_pointing_glitches, test_primary_hand, test_arrow_shortcuts, test_swipe, test_window_grab, test_actions, test_engine):
         fn()
     print("\n" + "=" * 62)
     print(f"{len(PASS)} passed, {len(FAIL)} failed")

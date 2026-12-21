@@ -151,6 +151,8 @@ class Engine:
         self._two_up = False
         self._two_ok_at = -10.0
         self._parted_since: float | None = None
+        self._thumb_far = 0             # frames the thumb has been clear of the middle finger
+        self._down = False              # two fingers pointed at the floor
         self._scroll_feat: HandFeatures | None = None   # last hand that was scrolling
         self._joined_since: float | None = None
         self._window_wait_open = False
@@ -243,8 +245,8 @@ class Engine:
 
         if feat is None:
             self._gap_prev = None
-            self._two_up = False
-            self._right_near = 0
+            self._two_up = self._down = False
+            self._right_near = self._thumb_far = 0
             self._joined_since = None
             self._drop_window()
             self.stabilizer.reset()
@@ -273,7 +275,11 @@ class Engine:
         hand = max(float(feat.scale), 1e-6)
         was_dragging = bool({"drag", "window_drag"} & self.active_modes.keys())
         right_ok = self._right_click_eligible(feat, t)
-        window_gesture = self._window_gesture(feat, anchor, hand, t)
+        # Fingers pointed down look like pinches and open hands; they only scroll.
+        self._down = not was_dragging and P.two_fingers_down(feat, self._down)
+        if self._down:
+            self._drop_window()
+        window_gesture = not self._down and self._window_gesture(feat, anchor, hand, t)
         if window_gesture:
             # Let previous modes exit while reserving this grip for moving a window.
             events = [event for event in events if event.kind == "exit"]
@@ -293,12 +299,14 @@ class Engine:
                     # during another pinch must not add a second click.
                     eligible = False
                 det = self.pinches[name]
+                if self._down:
+                    events += det.cancel(t)
                 if (name == "pinch2" and det.closed and P.index_pointing(feat)
                         and t - det.closed_at > RIGHT_TAP_MAX_S):
                     # A thumb resting on the middle finger, not a right click.
                     # Let go without clicking or the cursor would stay held.
                     events += det.cancel(t)
-                if self._scroll_feat is not None:
+                if self._down or self._scroll_feat is not None:
                     eligible = False        # a passing thumb is not a click
                 was_closed = det.closed
                 if not det.closed:
@@ -327,7 +335,7 @@ class Engine:
             # An open hand waved sideways switches desktops, like the trackpad.
             tips = feat.raw[[8, 12, 16, 20], :2].mean(axis=0)
             events += self.swipe.update(
-                self._open_hand(feat) and self._scroll_feat is None, float(tips[0]) * 4 / 3, float(tips[1]), hand, t)
+                self._open_hand(feat) and not self._down and self._scroll_feat is None, float(tips[0]) * 4 / 3, float(tips[1]), hand, t)
 
             for ev in events:
                 if ev.kind == "enter" and ev.name.startswith("pose:"):
@@ -409,12 +417,14 @@ class Engine:
         return []
 
     def _right_click_eligible(self, feat: HandFeatures, t: float) -> bool:
-        if feat.pinch[1] > RIGHT_TAP_OPEN:
+        # Two frames each way: tracking of a folded finger is jumpy, and one
+        # stray frame must not turn a resting thumb into a fresh tap.
+        self._thumb_far = self._thumb_far + 1 if feat.pinch[1] > RIGHT_TAP_OPEN else 0
+        if self._thumb_far >= 2:
             self._thumb_away_at = t
         near = feat.pinch[1] < self.pinches["pinch2"].on_below
         self._right_near = self._right_near + 1 if near else 0
         if P.index_pointing(feat):
-            # Two frames of contact: tracking of a folded finger is jumpy.
             return bool(self._right_near >= 2 and feat.curls[2] < 0.90
                         and t - self._thumb_away_at < RIGHT_TAP_FRESH_S)
         return P.pinch_eligible(feat, 2)
@@ -426,7 +436,7 @@ class Engine:
         under it keeps the scroll. Fingers held together then scroll; a V sign
         only holds the cursor.
         """
-        if P.two_fingers_up(feat):
+        if self._down or P.two_fingers_up(feat):
             self._two_ok_at = t
         elif self._two_up and P.two_fingers_still_up(feat):
             self._two_ok_at = t
@@ -441,6 +451,10 @@ class Engine:
         spread = P.finger_spread(feat)
         if not up:
             self._joined_since = None
+        elif self._down:
+            # Tips jitter too much here to tell joined from apart.
+            self._joined_since = t if self._joined_since is None else self._joined_since
+            self._parted_since = None
         elif self._joined_since is None and spread > SCROLL_JOIN:
             pass
         elif self._joined_since is not None and spread > SCROLL_PART:
