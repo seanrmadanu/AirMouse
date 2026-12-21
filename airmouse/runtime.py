@@ -17,6 +17,7 @@ from .engine.engine import Engine, EngineStatus
 from .vision.camera import Camera, CameraError
 from .vision.landmarker import HandTracker
 from .vision.library import PoseLibrary
+from .vision.primary import PrimaryHand
 
 
 @dataclass
@@ -52,6 +53,7 @@ class Runtime:
             self.engine.pointer.snap.desktop = desktop
             self.engine.window_title_bar = desktop.title_bar
 
+        self.primary = PrimaryHand(settings.camera.primary_hand)
         self.camera: Camera | None = None
         self.tracker: HandTracker | None = None
         self._thread: threading.Thread | None = None
@@ -141,7 +143,12 @@ class Runtime:
                 break
             detect_ms = (time.perf_counter() - d0) * 1000.0
 
-            feat = hands[0] if hands else None
+            if self.primary.side != self.settings.camera.primary_hand:
+                # One empty frame releases anything the old hand was holding.
+                self.primary.set_side(self.settings.camera.primary_hand)
+                feat = None
+            else:
+                feat = self.primary.pick(hands, now)
             if feat is not None and self.sample_sink is not None:
                 try:
                     self.sample_sink(feat)

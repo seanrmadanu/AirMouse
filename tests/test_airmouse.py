@@ -661,6 +661,70 @@ def test_two_fingers() -> None:
     check("without moving the cursor", cur.position == aim)
 
 
+def test_scroll_down_rough_tracking() -> None:
+    section("Scrolling down with rough tracking")
+    st = Settings()
+    st.control_enabled = True
+    cur = Cursor(dry_run=True)
+    cur.location = lambda: (600.0, 400.0)
+    eng = Engine(st, PoseLibrary(), BindingStore(), cur, Keyboard(dry_run=True))
+    rng = np.random.default_rng(4)
+    t = 0.0
+    for _ in range(20):
+        t += 1 / 30
+        eng.process(F.extract(S.pose("point", center=(0.6, 0.6)), "Right"), t)
+    aim = cur.position
+    for i in range(90):
+        t += 1 / 30
+        if i > 15 and i % 9 in (0, 1, 2):          # the hand drops out for 0.1 s
+            eng.process(None, t)
+            continue
+        f = F.extract(S.pose("peace", center=(0.6, 0.4), roll=170), "Right")
+        f.raw[12, :2] = f.raw[8, :2] + np.array([0.3 * f.scale, 0.0])
+        if i > 15:                                  # curls wander, thumb passes the index
+            f.curls = np.clip(np.array([0.4, 0.25, 0.3, 0.5, 0.45]) + rng.normal(0, 0.1, 5), 0, 1)
+            f.pinch[0] = 0.25 if i % 7 == 0 else 0.8
+        eng.process(f, t)
+    dy = [e.dy for e in cur.events if e.kind == "scroll"]
+    check("a downward scroll keeps going through dropouts", len(dy) > 75 and max(dy) < 0, f"{len(dy)} of 90 frames")
+    check("the cursor stays put meanwhile", cur.position == aim)
+    check("and nothing is clicked", not [e for e in cur.events if e.kind == "press"])
+    for _ in range(20):
+        t += 1 / 30
+        eng.process(None, t)
+    n = len([e for e in cur.events if e.kind == "scroll"])
+    for _ in range(10):
+        t += 1 / 30
+        eng.process(None, t)
+    check("taking the hand away stops the scroll", len([e for e in cur.events if e.kind == "scroll"]) == n)
+
+
+def test_primary_hand() -> None:
+    section("Mouse hand")
+    from airmouse.vision.primary import PrimaryHand
+
+    def hand(x, side):
+        return F.extract(S.pose("point", center=(x, 0.6), mirror=side == "Left"), side)
+
+    pick = PrimaryHand("Right")
+    check("the other hand alone does not steer", pick.pick([hand(0.3, "Left")], 0.0) is None and pick.ignored)
+    got = [pick.pick([hand(0.3, "Left"), hand(0.7, "Right")][::1 if i % 2 else -1], 0.1 + i / 30) for i in range(20)]
+    check("with both hands up the right one steers", all(g.palm_center[0] > 0.45 for g in got))
+    got = [pick.pick([hand(0.3, "Left"), hand(0.7, "Left" if i % 3 else "Right")], 1 + i / 30) for i in range(20)]
+    check("a mislabelled hand keeps control", all(g.palm_center[0] > 0.45 and g.handedness == "Right" for g in got))
+    pick.set_side("Left")
+    g = pick.pick([hand(0.3, "Left"), hand(0.7, "Right")], 2.0)
+    check("switching hands moves control over", g.handedness == "Left" and g.palm_center[0] < 0.45)
+    # The left hand got picked up first under a wrong label.
+    pick = PrimaryHand("Right")
+    pick.pick([hand(0.3, "Right")], 0.0)
+    for i in range(30):
+        g = pick.pick([hand(0.3, "Left"), hand(0.7, "Right")], 0.03 + i / 30)
+    check("control returns to the right hand after a wrong start", g.palm_center[0] > 0.45)
+    check("old settings start tracking both hands",
+          Settings.from_dict({"version": 8, "camera": {"max_hands": 1}}).camera.max_hands == 2)
+
+
 def test_arrow_shortcuts() -> None:
     section("Desktop shortcut keys")
     import Quartz
@@ -967,7 +1031,7 @@ def test_engine() -> None:
 def main() -> int:
     print("AirMouse test suite (no camera, nothing real is touched)")
     for fn in (test_features, test_poses, test_library, test_filters, test_gestures,
-               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_partial_release, test_index_only_pointing, test_two_fingers, test_arrow_shortcuts, test_swipe, test_window_grab, test_actions, test_engine):
+               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_partial_release, test_index_only_pointing, test_two_fingers, test_scroll_down_rough_tracking, test_primary_hand, test_arrow_shortcuts, test_swipe, test_window_grab, test_actions, test_engine):
         fn()
     print("\n" + "=" * 62)
     print(f"{len(PASS)} passed, {len(FAIL)} failed")

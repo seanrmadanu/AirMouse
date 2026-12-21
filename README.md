@@ -33,7 +33,8 @@ Run `./airmouse.command doctor` for the same check in the terminal.
 
 ## The default gestures
 
-Your index finger aims the cursor: tilting it is enough, the palm can stay still. While thumb and index are closing, the
+Your right hand steers; the other hand is ignored, even with both in view. Switch
+hands with **Mouse hand** under the camera. Your index finger aims the cursor: tilting it is enough, the palm can stay still. While thumb and index are closing, the
 cursor holds still, so a click doesn't drag it onto a neighboring button. The hand
 maps onto the screen absolutely: slow movements are scaled down for fine aiming,
 and a quick sweep always reaches the screen edges. When the cursor comes within

@@ -45,6 +45,9 @@ RIGHT_CLICK_MARGIN = 0.04
 SCROLL_JOIN = 0.45
 SCROLL_PART = 0.55
 SCROLL_DELAY_S = 0.20
+#: Fingers pointed down hide the rest of the hand, so its shape reads badly and
+#: the hand drops out for a few frames. A scroll rides through gaps this long.
+SCROLL_GRACE_S = 0.25
 
 
 @dataclass
@@ -146,6 +149,9 @@ class Engine:
         self._right_near = 0            # frames in a row the thumb is at the middle finger
         self._right_tap = False         # pinch2 closed in a pointing hand
         self._two_up = False
+        self._two_ok_at = -10.0
+        self._parted_since: float | None = None
+        self._scroll_feat: HandFeatures | None = None   # last hand that was scrolling
         self._joined_since: float | None = None
         self._window_wait_open = False
         self.active_modes: dict[str, str] = {}      # mode -> binding id
@@ -229,6 +235,12 @@ class Engine:
         self._last_t = t
         events: list[GestureEvent] = []
 
+        if feat is None and self._scroll_feat is not None:
+            if self.control_enabled and t - self._two_ok_at <= SCROLL_GRACE_S:
+                self.pointer.keep_scrolling(self._scroll_feat, dt)
+                return self.status
+            self._scroll_feat = None
+
         if feat is None:
             self._gap_prev = None
             self._two_up = False
@@ -286,6 +298,8 @@ class Engine:
                     # A thumb resting on the middle finger, not a right click.
                     # Let go without clicking or the cursor would stay held.
                     events += det.cancel(t)
+                if self._scroll_feat is not None:
+                    eligible = False        # a passing thumb is not a click
                 was_closed = det.closed
                 if not det.closed:
                     self._pinch_origin[name] = anchor
@@ -313,7 +327,7 @@ class Engine:
             # An open hand waved sideways switches desktops, like the trackpad.
             tips = feat.raw[[8, 12, 16, 20], :2].mean(axis=0)
             events += self.swipe.update(
-                self._open_hand(feat), float(tips[0]) * 4 / 3, float(tips[1]), hand, t)
+                self._open_hand(feat) and self._scroll_feat is None, float(tips[0]) * 4 / 3, float(tips[1]), hand, t)
 
             for ev in events:
                 if ev.kind == "enter" and ev.name.startswith("pose:"):
@@ -339,7 +353,7 @@ class Engine:
         two_up, scrolling = self._two_fingers(feat, t, dragging or window_gesture)
         if self.settings.gestures.scroll_style != "point":
             scrolling = "scroll" in modes
-        scrolling = scrolling and "scroll" in modes
+        self._scroll_feat = feat if scrolling and self.control_enabled else None
         if self.control_enabled:
             self.pointer.update(
                 feat, t, dt,
@@ -412,7 +426,12 @@ class Engine:
         under it keeps the scroll. Fingers held together then scroll; a V sign
         only holds the cursor.
         """
-        up = (not busy and P.two_fingers_up(feat)
+        if P.two_fingers_up(feat):
+            self._two_ok_at = t
+        elif self._two_up and P.two_fingers_still_up(feat):
+            self._two_ok_at = t
+        shown = t - self._two_ok_at <= (SCROLL_GRACE_S if self._two_up else 0.0)
+        up = (not busy and shown
               and any(b.enabled and b.mode == "scroll" for b in self.bindings.bindings)
               and not any(self.pinches[c].closed for c in CLICK_CHANNELS))
         if up and not self._two_up and self.control_enabled and self.pointer.tracking:
@@ -420,10 +439,20 @@ class Engine:
             self.pointer.rewind(t, 0.15)
         self._two_up = up
         spread = P.finger_spread(feat)
-        if not up or spread > (SCROLL_JOIN if self._joined_since is None else SCROLL_PART):
+        if not up:
             self._joined_since = None
+        elif self._joined_since is None and spread > SCROLL_JOIN:
+            pass
+        elif self._joined_since is not None and spread > SCROLL_PART:
+            # Spreading must last; the tips jitter when they point down.
+            self._parted_since = t if self._parted_since is None else self._parted_since
+            if t - self._parted_since >= 0.12:
+                self._joined_since = None
         elif self._joined_since is None:
             self._joined_since = t
+            self._parted_since = None
+        else:
+            self._parted_since = None
         return up, self._joined_since is not None and t - self._joined_since >= SCROLL_DELAY_S
 
     @staticmethod

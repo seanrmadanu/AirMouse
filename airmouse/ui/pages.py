@@ -182,6 +182,20 @@ class HomePage(Page):
                                  font=theme.font(11, mono=True))
         self.live_gap.pack(side="right")
 
+        hands = tk.Frame(left, bg=theme.BG)
+        hands.grid(row=4, column=0, sticky="ew", pady=(8, 0))
+        tk.Label(hands, text="Mouse hand", bg=theme.BG, fg=theme.MUTED,
+                 font=theme.font(11, "bold")).pack(side="left", padx=(0, 8))
+        self.hand_btns = {
+            side: theme.FlatButton(hands, side, lambda s=side: self.set_hand(s), size=11, pad=(12, 4))
+            for side in ("Left", "Right")
+        }
+        for btn in self.hand_btns.values():
+            btn.pack(side="left", padx=(0, 4))
+        self.hand_note = tk.Label(hands, text="", bg=theme.BG, fg=theme.FAINT, font=theme.font(11))
+        self.hand_note.pack(side="left", padx=(8, 0))
+        self._show_hand()
+
         right = tk.Frame(self, bg=theme.BG, width=238)
         right.pack(side="right", fill="y")
         right.pack_propagate(False)
@@ -191,6 +205,17 @@ class HomePage(Page):
         self.cheat.pack(fill="both", expand=True)
         self._rows: dict[str, tuple] = {}
         self.build_cheatsheet()
+
+    def set_hand(self, side: str) -> None:
+        self.app.settings.camera.primary_hand = side
+        self.app.settings_changed()
+        self._show_hand()
+
+    def _show_hand(self) -> None:
+        side = self.app.settings.camera.primary_hand
+        for name, btn in self.hand_btns.items():
+            btn.set_kind("primary" if name == side else "ghost")
+        self.hand_note.configure(text=f"Your {'left' if side == 'Right' else 'right'} hand is ignored")
 
     def build_cheatsheet(self) -> None:
         for w in self.cheat.inner.winfo_children():
@@ -233,7 +258,9 @@ class HomePage(Page):
                 label += " (yours)"
             self.pose_badge.set(label, theme.ACCENT if status.pose != "none" else theme.FAINT)
         else:
-            self.track_badge.set("No hand", theme.WARN if self.app.runtime.started else theme.FAINT)
+            other = "Left" if self.app.settings.camera.primary_hand == "Right" else "Right"
+            ignored = self.app.runtime.started and self.app.runtime.primary.ignored
+            self.track_badge.set(f"{other} hand ignored" if ignored else "No hand", theme.WARN if self.app.runtime.started else theme.FAINT)
             self.pose_badge.set("-", theme.FAINT)
 
         if status.control_enabled and status.modes:

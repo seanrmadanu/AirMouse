@@ -251,9 +251,18 @@ class PointerController:
         if n < 1e-6:
             return 0.0
         up = -float(v[1]) / n
-        start = float(np.clip(self.gestures.scroll_tilt, 0.05, 0.9))
-        amount = float(np.clip((abs(up) - start) / (0.92 - start), 0.0, 1.0))
+        start, full = float(np.clip(self.gestures.scroll_tilt, 0.05, 0.9)), 0.92
+        if up < 0:
+            # A wrist bends down less far than up, so down needs less tilt.
+            start, full = start * 0.7, 0.75
+        amount = float(np.clip((abs(up) - start) / (full - start), 0.0, 1.0))
         return float(np.sign(up)) * amount ** 1.5 * self.gestures.scroll_speed
+
+    def keep_scrolling(self, feat: HandFeatures, dt: float) -> None:
+        """Carry a scroll through a short gap in tracking."""
+        self.scroll_sent = False
+        if self.gestures.scroll_style == "point":
+            self._point_scroll(feat, dt)
 
     def _point_scroll(self, feat: HandFeatures, dt: float) -> None:
         rate = self.scroll_rate(feat)

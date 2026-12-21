@@ -32,10 +32,12 @@ MODEL_URL = (
 #: installs. A saved config overrides code defaults key by key, so without this
 #: a tuning fix is silently cancelled by whatever the user already has on disk -
 #: the fix ships, and nothing changes for exactly the people who needed it.
-SETTINGS_VERSION = 8
+SETTINGS_VERSION = 9
 
 #: Per-version keys to drop when upgrading, so the new default takes effect.
 STALE_ON_UPGRADE: dict[int, dict[str, tuple[str, ...]]] = {
+    # Both hands are tracked so the primary one can be told apart.
+    9: {"camera": ("max_hands",)},
     # Aim with the index finger's tilt, so the palm can stay still.
     8: {"pointer": ("anchor", "region")},
     # Back to fingertip pointing (Sean wants to point precisely), with a hold
@@ -107,7 +109,8 @@ class CameraSettings:
     width: int = 640
     height: int = 480
     mirror: bool = True          # selfie view; makes hand motion match cursor motion
-    max_hands: int = 1
+    max_hands: int = 2           # both are seen; only the primary one steers
+    primary_hand: str = "Right"  # "Right" | "Left"
     detection_confidence: float = 0.5
     tracking_confidence: float = 0.5
 

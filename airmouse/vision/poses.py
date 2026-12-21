@@ -95,7 +95,19 @@ def index_pointing(feat: F.HandFeatures) -> bool:
 def two_fingers_up(feat: F.HandFeatures) -> bool:
     """Index and middle out, ring and pinky folded, thumb anywhere."""
     _, index, middle, ring, pinky = feat.curls
-    return bool(index < 0.35 and middle < 0.35 and (ring + pinky) / 2 > 0.45)
+    folded = (ring + pinky) / 2
+    return bool(index < 0.35 and middle < 0.35 and folded > 0.38
+                and folded - max(index, middle) > 0.20)
+
+
+def two_fingers_still_up(feat: F.HandFeatures) -> bool:
+    """Looser test for a hand already showing two fingers.
+
+    Pointed down or at the camera the fingers foreshorten and hide the others,
+    so the measured curls wander well past the limits for starting.
+    """
+    _, index, middle, ring, pinky = feat.curls
+    return bool(index < 0.55 and middle < 0.55 and (ring + pinky) / 2 > 0.25)
 
 
 def finger_spread(feat: F.HandFeatures) -> float:
