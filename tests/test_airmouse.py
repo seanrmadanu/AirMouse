@@ -944,6 +944,65 @@ def test_swipe() -> None:
           "swipe_left" not in {b.ident for b in BindingStore.load(d / "b.json")})
 
 
+def test_wave_hold() -> None:
+    section("Cursor parked during a wave")
+    st = Settings()
+    st.control_enabled = True
+    cur, kb = Cursor(dry_run=True), Keyboard(dry_run=True)
+    eng = Engine(st, PoseLibrary(), BindingStore(), cur, kb)
+    t = 0.0
+
+    def feed(x, curls=None, y=0.5):
+        nonlocal t
+        t += 1 / 30
+        f = F.extract(S.pose("point" if curls is None else "open_palm", center=(x, y)), "Right")
+        if curls is not None:
+            f.curls = np.array(curls)
+        eng.process(f, t)
+
+    is_open, bent = (0.05,) * 5, (0.05, 0.41, 0.24, 0.15, 0.12)
+    blurred = (0.05, 0.26, 0.50, 0.58, 0.73)        # one misread frame looks like pointing
+    for _ in range(20):
+        feed(0.55)
+    aimed = cur.position
+    for i, c in enumerate((0.8, 0.6, 0.45, 0.3)):   # the hand opens and drifts
+        feed(0.56 + i * 0.01, (0.3, 0.1, c, c, c))
+    feed(0.60, is_open)
+    feed(0.60, is_open)
+    check("opening the hand puts the cursor back where it was aimed",
+          np.hypot(*np.subtract(cur.position, aimed)) < 3, f"{aimed} -> {cur.position}")
+    parked, moved = cur.position, 0.0
+    for _ in range(3):                              # waves with bad frames in every stroke
+        for a, b in ((0.60, 0.30), (0.30, 0.60)):
+            for i, x in enumerate(np.linspace(a, b, 9)):
+                feed(x, blurred if i in (3, 4) else bent if i in (5, 6) else is_open)
+                moved = max(moved, float(np.hypot(*np.subtract(cur.position, parked))))
+    for _ in range(6):                              # tracking lost, then back half closed
+        t += 1 / 30
+        eng.process(None, t)
+    for x in np.linspace(0.60, 0.45, 5):
+        feed(x, bent)
+        moved = max(moved, float(np.hypot(*np.subtract(cur.position, parked))))
+    check("the cursor never moves during waves with blurred or lost frames",
+          moved == 0.0, f"{moved:.0f} px")
+    check("the waves still switch desktops", "ctrl+right" in [e.detail for e in kb.events])
+    feed(0.45, is_open)
+    for _ in range(5):
+        feed(0.45)
+    check("pointing again does not make the cursor jump",
+          np.hypot(*np.subtract(cur.position, parked)) < 3)
+    for x in np.linspace(0.45, 0.55, 8):
+        feed(x)
+    check("pointing again moves the cursor", np.hypot(*np.subtract(cur.position, parked)) > 50)
+    feed(0.55, is_open)
+    feed(0.55, is_open)
+    parked = cur.position
+    for x in np.linspace(0.55, 0.40, 26):           # relaxed pointing, not clearly folded
+        feed(x, (0.4, 0.06, 0.3, 0.3, 0.3))
+    check("a relaxed pointing hand gets the cursor back within a moment",
+          np.hypot(*np.subtract(cur.position, parked)) > 20)
+
+
 def test_window_grab() -> None:
     section("Three-fingertip window grab")
     settings = Settings()
@@ -1290,7 +1349,7 @@ def test_misread_frame() -> None:
 def main() -> int:
     print("AirMouse test suite (no camera, nothing real is touched)")
     for fn in (test_features, test_poses, test_library, test_filters, test_gestures,
-               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_partial_release, test_index_only_pointing, test_two_fingers, test_scroll_down_rough_tracking, test_scroll_down_hidden_fingers, test_pointing_glitches, test_scroll_lock, test_prediction, test_glide, test_misread_frame, test_primary_hand, test_arrow_shortcuts, test_swipe, test_window_grab, test_actions, test_engine):
+               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_partial_release, test_index_only_pointing, test_two_fingers, test_scroll_down_rough_tracking, test_scroll_down_hidden_fingers, test_pointing_glitches, test_scroll_lock, test_prediction, test_glide, test_misread_frame, test_primary_hand, test_arrow_shortcuts, test_swipe, test_wave_hold, test_window_grab, test_actions, test_engine):
         fn()
     print("\n" + "=" * 62)
     print(f"{len(PASS)} passed, {len(FAIL)} failed")

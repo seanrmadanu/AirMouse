@@ -29,6 +29,14 @@ CLICK_CHANNELS = ("pinch", "pinch2")
 #: 0.05-0.17; the relaxed fingers of a pointing hand 0.2-0.45. The looser pose
 #: rules call both "open palm", which must not stop the cursor.
 OPEN_HAND_CURL = 0.20
+#: Once the hand is open the cursor stays put for the whole wave. Blurred frames
+#: look like a bent or pointing hand, so it takes this many clearly pointing
+#: frames in a row, or this long without an open hand, to move it again.
+WAVE_POINT_FRAMES = 4
+WAVE_RELEASE_S = 0.5
+WAVE_LOST_S = 1.0
+#: Opening the hand drags the fingertip along; the cursor goes back this far.
+WAVE_REWIND_S = 0.25
 #: A window grip needs both pinches to close within this long of each other,
 #: so a relaxed middle finger drifting toward the thumb cannot cancel a click.
 WINDOW_GRIP_WINDOW_S = 0.25
@@ -172,6 +180,10 @@ class Engine:
         self._scroll_lock = False       # scrolled, and not clearly pointing since
         self._rearm = 0
         self._seen_at = -10.0
+        self._open_frames = 0           # frames in a row the hand is open
+        self._wave_hold = False         # cursor parked while waving between desktops
+        self._wave_shut_s = 0.0         # time in view without looking open
+        self._wave_point = 0            # frames in a row clearly pointing again
         self._left_near = 0             # frames in a row the thumb is at the index
         self._joined_since: float | None = None
         self._window_wait_open = False
@@ -207,6 +219,7 @@ class Engine:
         self.cursor.release_all()
         self.active_modes.clear()
         self._scroll_lock = False
+        self._wave_hold, self._open_frames = False, 0
         self._scrolled_at = -10.0
         for detector in self.pinches.values():
             detector.reset()
@@ -257,6 +270,8 @@ class Engine:
         dt = 1.0 / 30.0 if self._last_t is None else max(t - self._last_t, 1e-4)
         self._last_t = t
         if feat is not None:
+            if t - self._seen_at > WAVE_LOST_S:
+                self._wave_hold = False
             self._seen_at = t
         events: list[GestureEvent] = []
 
@@ -273,6 +288,7 @@ class Engine:
             if t - self._seen_at > SCROLL_REARM_LOST_S:
                 self._scroll_lock = False
             self._joined_since = None
+            self._open_frames = self._wave_point = 0
             self._drop_window()
             self.stabilizer.reset()
             self._stable_match = P.PoseMatch("none", 0)
@@ -393,11 +409,12 @@ class Engine:
         self._scroll_feat = feat if scrolling and self.control_enabled else None
         if self._scroll_feat is not None and self.settings.gestures.scroll_style == "point":
             self._scroll_lock, self._rearm, self._scrolled_at = True, 0, t
+        waving = self._update_wave_hold(feat, t, dt, dragging)
         if self.control_enabled:
             self.pointer.update(
                 feat, t, dt,
                 freeze=not dragging and ("freeze" in modes or self._window_grip is not None
-                                         or closing or self._open_hand(feat) or two_up
+                                         or closing or waving or two_up
                                          or self._scroll_lock
                                          or self.pinches["pinch"].closed
                                          or (self.pinches["pinch2"].closed and not self._right_tap)),
@@ -433,6 +450,24 @@ class Engine:
             note=self._feedback if t < self._feedback_until else "",
         )
         return self.status
+
+    def _update_wave_hold(self, feat: HandFeatures, t: float, dt: float, dragging: bool) -> bool:
+        """True while the cursor should stay parked for an open-hand wave."""
+        is_open = self._open_hand(feat)
+        self._open_frames = self._open_frames + 1 if is_open else 0
+        if dragging or self._down or not self.control_enabled:
+            self._wave_hold = False
+        elif is_open:
+            if not self._wave_hold and self._open_frames >= 2:
+                self._wave_hold = True
+                self.pointer.rewind(t, WAVE_REWIND_S)
+            self._wave_shut_s, self._wave_point = 0.0, 0
+        elif self._wave_hold:
+            self._wave_shut_s += min(dt, 0.1)
+            self._wave_point = self._wave_point + 1 if P.index_pointing(feat) else 0
+            if self._wave_shut_s >= WAVE_RELEASE_S or self._wave_point >= WAVE_POINT_FRAMES:
+                self._wave_hold = False
+        return is_open or self._wave_hold
 
     def _update_scroll_lock(self, feat: HandFeatures) -> None:
         """Let clicks and movement back in once the finger clearly points again."""
