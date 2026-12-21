@@ -548,6 +548,46 @@ def test_partial_release() -> None:
           taps([.6, .3, .25, .25, .40, .25, .26, .39, .25, .6]) == 1)
 
 
+def test_index_only_pointing() -> None:
+    section("Pointing with the index alone")
+    st = Settings()
+    st.control_enabled = True
+    cur = Cursor(dry_run=True)
+    eng = Engine(st, PoseLibrary(), BindingStore(), cur, Keyboard(dry_run=True))
+    t = 0.0
+
+    def feed(x, middle, ring=0.75, pinky=0.6, gap=0.14):
+        nonlocal t
+        t += 1 / 30
+        f = F.extract(S.pose("point", center=(x, 0.7)), "Right")
+        # Measured on a real hand: the thumb lies on the folded middle finger.
+        f.curls = np.array([0.5, 0.12, middle, ring, pinky])
+        f.pinch[0], f.pinch[1] = 1.1, gap
+        eng.process(f, t)
+
+    for _ in range(10):
+        feed(0.5, 0.53)
+    start = cur.position[0]
+    for x in np.linspace(0.5, 0.75, 20):
+        feed(x, 0.53)
+    moved = abs(cur.position[0] - start)
+    check("the cursor moves with the thumb resting on the middle finger", moved > 200, f"{moved:.0f} pt")
+    check("and nothing is clicked", not [e for e in cur.events if e.kind != "move"])
+
+    # Landing in that hand shape from an open hand must not leave it stuck.
+    for _ in range(3):
+        feed(0.75, 0.40, ring=0.2, pinky=0.2)
+    held = eng.pinches["pinch2"].closed
+    feed(0.75, 0.53)
+    check("a pinch that turns into pointing lets go without a click",
+          held and not eng.pinches["pinch2"].closed and not [e for e in cur.events if e.kind != "move"])
+
+    for gap in (0.9, 0.2, 0.2, 0.9):
+        feed(0.75, 0.40, ring=0.2, pinky=0.2, gap=gap)
+    check("a real thumb and middle pinch still right-clicks",
+          [e.button for e in cur.events if e.kind == "press"] == ["right"])
+
+
 def test_swipe() -> None:
     section("Open-hand swipe")
     st = Settings()
@@ -842,7 +882,7 @@ def test_engine() -> None:
 def main() -> int:
     print("AirMouse test suite (no camera, nothing real is touched)")
     for fn in (test_features, test_poses, test_library, test_filters, test_gestures,
-               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_partial_release, test_swipe, test_window_grab, test_actions, test_engine):
+               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_partial_release, test_index_only_pointing, test_swipe, test_window_grab, test_actions, test_engine):
         fn()
     print("\n" + "=" * 62)
     print(f"{len(PASS)} passed, {len(FAIL)} failed")

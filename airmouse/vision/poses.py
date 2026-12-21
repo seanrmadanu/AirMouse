@@ -83,7 +83,18 @@ def rule_scores(feat: F.HandFeatures) -> dict[str, float]:
     return out
 
 
+def index_pointing(feat: F.HandFeatures) -> bool:
+    """Index out, the rest folded: the thumb then rests on the middle finger.
+
+    A deliberate thumb-to-middle pinch keeps the ring finger and pinky open.
+    """
+    _, index, middle, ring, pinky = feat.curls
+    return bool(index < 0.40 and middle - index > 0.20 and (ring + pinky) / 2 > 0.45)
+
+
 def pinch_eligible(feat: F.HandFeatures, finger: int) -> bool:
+    if finger == 2 and index_pointing(feat):
+        return False
     # A curved index can touch the thumb with the other fingers still extended.
     if finger == 1 and any(feat.extended[2:]):
         return True

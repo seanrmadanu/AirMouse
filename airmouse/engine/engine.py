@@ -243,6 +243,10 @@ class Engine:
                     # during another pinch must not add a second click.
                     eligible = False
                 det = self.pinches[name]
+                if name == "pinch2" and det.closed and P.index_pointing(feat):
+                    # A thumb resting on the middle finger, not a right click.
+                    # Let go without clicking or the cursor would stay held.
+                    events += det.cancel(t)
                 was_closed = det.closed
                 if not det.closed:
                     self._pinch_origin[name] = anchor
