@@ -94,7 +94,7 @@ def default_bindings() -> list[Binding]:
         _b("rclick", "pinch2:tap", [Action("mouse.right_click")],
            "Pinch thumb and middle finger to right-click"),
         _b("scroll", "pose:peace", [Action("mouse.scroll")],
-           "Hold two fingers up and move your hand to scroll"),
+           "Two fingers together, pointed up or down, to scroll (spread them to stop)"),
         _b("freeze", "pose:fist", [Action("pointer.freeze")],
            "Make a fist to park the cursor and reposition your hand"),
         _b("precision", "pose:horns", [Action("pointer.precision")],

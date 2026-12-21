@@ -92,9 +92,19 @@ def index_pointing(feat: F.HandFeatures) -> bool:
     return bool(index < 0.40 and middle - index > 0.20 and (ring + pinky) / 2 > 0.45)
 
 
+def two_fingers_up(feat: F.HandFeatures) -> bool:
+    """Index and middle out, ring and pinky folded, thumb anywhere."""
+    _, index, middle, ring, pinky = feat.curls
+    return bool(index < 0.35 and middle < 0.35 and (ring + pinky) / 2 > 0.45)
+
+
+def finger_spread(feat: F.HandFeatures) -> float:
+    """Gap between the index and middle fingertips, in palm lengths."""
+    gap = feat.raw[F.INDEX_TIP][:2] - feat.raw[F.MIDDLE_TIP][:2]
+    return float(np.linalg.norm(gap)) / max(float(feat.scale), 1e-6)
+
+
 def pinch_eligible(feat: F.HandFeatures, finger: int) -> bool:
-    if finger == 2 and index_pointing(feat):
-        return False
     # A curved index can touch the thumb with the other fingers still extended.
     if finger == 1 and any(feat.extended[2:]):
         return True

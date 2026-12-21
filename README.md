@@ -48,7 +48,7 @@ your fingers started to close.
 | Hold thumb and index together and move your hand | Left-button drag. Start on an empty area of the desktop to draw a selection box. |
 | Touch thumb and middle, then open | Right click |
 | Aim at an exposed title bar, touch thumb, index, and middle together, then move | Move a window. Open either finger to drop it. |
-| Index and middle together, pointing up or down | Scroll up or down. Tilt further to scroll faster. Level or toward the camera stops. |
+| Index and middle together, pointing up or down | Scroll up or down. Tilt further to scroll faster. The cursor holds still as soon as the middle finger comes up; spreading the fingers stops the scroll. |
 | Make a fist | Park the cursor while you reposition your hand |
 | Open hand, swept right to left | Next desktop or full-screen app (Control-→). Pause briefly before swiping again. |
 | Open hand, swept left to right | Previous desktop or full-screen app (Control-←) |

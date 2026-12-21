@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
+import Quartz
 from pynput.keyboard import Controller, Key
 
 #: Friendly names accepted in shortcut strings, mapped to pynput keys.
@@ -30,6 +31,24 @@ for _i in range(1, 21):
 
 MODIFIERS = {"cmd", "command", "super", "win", "meta", "ctrl", "control",
              "alt", "option", "opt", "shift"}
+
+
+#: Arrow keys on a Mac keyboard carry the Fn and keypad flags. macOS ignores
+#: system shortcuts such as Ctrl-arrow (switch desktop) when they are missing,
+#: and pynput does not send them.
+ARROWS = {Key.left: 123, Key.right: 124, Key.down: 125, Key.up: 126}
+_ARROW_FLAGS = Quartz.kCGEventFlagMaskSecondaryFn | Quartz.kCGEventFlagMaskNumericPad
+_MOD_FLAGS = {
+    Key.cmd: Quartz.kCGEventFlagMaskCommand, Key.ctrl: Quartz.kCGEventFlagMaskControl,
+    Key.alt: Quartz.kCGEventFlagMaskAlternate, Key.shift: Quartz.kCGEventFlagMaskShift,
+}
+
+
+def arrow_flags(mods: list) -> int:
+    flags = _ARROW_FLAGS
+    for m in mods:
+        flags |= _MOD_FLAGS[m]
+    return flags
 
 
 class ShortcutError(ValueError):
@@ -76,6 +95,12 @@ class Keyboard:
         mods, key = parse_shortcut(spec)
         self._record("shortcut", spec)
         if self.dry_run:
+            return
+        if key in ARROWS:
+            for down in (True, False):
+                event = Quartz.CGEventCreateKeyboardEvent(None, ARROWS[key], down)
+                Quartz.CGEventSetFlags(event, arrow_flags(mods))
+                Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
             return
         for m in mods:
             self._kb.press(m)

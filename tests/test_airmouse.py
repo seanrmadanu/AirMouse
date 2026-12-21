@@ -553,6 +553,7 @@ def test_index_only_pointing() -> None:
     st = Settings()
     st.control_enabled = True
     cur = Cursor(dry_run=True)
+    cur.location = lambda: (300.0, 400.0)
     eng = Engine(st, PoseLibrary(), BindingStore(), cur, Keyboard(dry_run=True))
     t = 0.0
 
@@ -574,18 +575,101 @@ def test_index_only_pointing() -> None:
     check("the cursor moves with the thumb resting on the middle finger", moved > 200, f"{moved:.0f} pt")
     check("and nothing is clicked", not [e for e in cur.events if e.kind != "move"])
 
-    # Landing in that hand shape from an open hand must not leave it stuck.
-    for _ in range(3):
-        feed(0.75, 0.40, ring=0.2, pinky=0.2)
-    held = eng.pinches["pinch2"].closed
-    feed(0.75, 0.53)
-    check("a pinch that turns into pointing lets go without a click",
-          held and not eng.pinches["pinch2"].closed and not [e for e in cur.events if e.kind != "move"])
+    # Folding the middle finger onto the thumb while starting to point.
+    def clicks():
+        return [e.button for e in cur.events if e.kind == "press"]
 
-    for gap in (0.9, 0.2, 0.2, 0.9):
-        feed(0.75, 0.40, ring=0.2, pinky=0.2, gap=gap)
-    check("a real thumb and middle pinch still right-clicks",
-          [e.button for e in cur.events if e.kind == "press"] == ["right"])
+    for _ in range(5):
+        feed(0.75, 0.40, ring=0.2, pinky=0.2, gap=0.9)
+    for _ in range(25):
+        feed(0.75, 0.53)
+    check("a thumb that stays on the middle finger lets go without a click",
+          not eng.pinches["pinch2"].closed and not clicks())
+    feed(0.75, 0.53, gap=0.9)
+    check("and lifting it afterwards does not click", not clicks())
+
+    for folded in (False, True):
+        cur.events.clear()
+        shape = dict(ring=0.75, pinky=0.6) if folded else dict(ring=0.2, pinky=0.2)
+        for _ in range(20):
+            feed(0.75, 0.45, gap=0.9, **shape)
+        for gap in (0.7, 0.5, 0.3, 0.25, 0.25, 0.3, 0.6, 0.9):
+            feed(0.75, 0.62 if folded else 0.45, gap=gap, **shape)
+        check(f"thumb to middle right-clicks with the other fingers {'folded' if folded else 'open'}",
+              clicks() == ["right"], str(clicks()))
+
+    cur.events.clear()
+    for gap in (0.9, 0.9, 0.9, 0.13, 0.9, 0.9):
+        feed(0.75, 0.6, gap=gap)
+    check("one noisy frame while pointing is not a right click", not clicks(), str(clicks()))
+
+    # The index often brushes the thumb on the way to the middle finger.
+    def pinch(index, middle):
+        nonlocal t
+        t += 1 / 30
+        f = F.extract(S.pose("point", center=(0.75, 0.7)), "Right")
+        f.curls = np.array([0.3, 0.35, 0.45, 0.2, 0.2])
+        f.pinch[0], f.pinch[1] = index, middle
+        eng.process(f, t)
+
+    cur.events.clear()
+    for _ in range(20):
+        pinch(0.9, 0.9)
+    for index, middle in ((0.5, 0.6), (0.34, 0.42), (0.33, 0.25), (0.33, 0.2), (0.33, 0.2), (0.6, 0.7), (0.9, 0.9)):
+        pinch(index, middle)
+    check("a right click is not taken for a left click when the index is close",
+          clicks() == ["right"], str(clicks()))
+    cur.events.clear()
+    for _ in range(20):
+        pinch(0.9, 0.9)
+    for index, middle in ((0.5, 0.6), (0.3, 0.42), (0.25, 0.36), (0.25, 0.36), (0.6, 0.7), (0.9, 0.9)):
+        pinch(index, middle)
+    check("a left click with the middle finger close stays a left click",
+          clicks() == ["left"], str(clicks()))
+
+
+def test_two_fingers() -> None:
+    section("Two fingers")
+    st = Settings()
+    st.control_enabled = True
+    cur = Cursor(dry_run=True)
+    cur.location = lambda: (600.0, 400.0)
+    eng = Engine(st, PoseLibrary(), BindingStore(), cur, Keyboard(dry_run=True))
+    t = 0.0
+
+    def feed(pose, x=0.6, apart=None):
+        nonlocal t
+        t += 1 / 30
+        f = F.extract(S.pose(pose, center=(x, 0.7)), "Right")
+        if apart is not None:
+            f.raw[12, 0] = f.raw[8, 0] + apart * f.scale
+            f.raw[12, 1] = f.raw[8, 1]
+        return eng.process(f, t)
+
+    for _ in range(30):
+        feed("point")
+    aim = cur.position
+    for i in range(20):
+        status = feed("peace", 0.6 + i * 0.01, apart=0.9)
+    check("raising the middle finger holds the cursor at once", cur.position == aim, f"{aim} {cur.position}")
+    check("a V sign does not scroll", not [e for e in cur.events if e.kind == "scroll"])
+    check("and says how to scroll", "join" in status.control_state, status.control_state)
+    for i in range(20):
+        status = feed("peace", 0.7, apart=0.3)
+    check("joining the fingers scrolls", bool([e for e in cur.events if e.kind == "scroll"])
+          and status.control_state == "Scrolling", status.control_state)
+    check("without moving the cursor", cur.position == aim)
+
+
+def test_arrow_shortcuts() -> None:
+    section("Desktop shortcut keys")
+    import Quartz
+    from airmouse.control import keyboard as K
+    mods, key = K.parse_shortcut("ctrl+right")
+    flags = K.arrow_flags(mods)
+    check("ctrl+arrow carries the flags macOS needs to switch desktops",
+          key in K.ARROWS and flags & Quartz.kCGEventFlagMaskControl
+          and flags & Quartz.kCGEventFlagMaskSecondaryFn and flags & Quartz.kCGEventFlagMaskNumericPad)
 
 
 def test_swipe() -> None:
@@ -703,7 +787,7 @@ def test_window_grab() -> None:
         t += 1 / 30
         hand = F.extract(S.pose("point", center=(x, 0.45)), "Right")
         hand.pinch[:2] = index, middle
-        hand.curls[2] = 0.2
+        hand.curls[2] = 0.4
         return engine.process(hand, t)
 
     feed(0.8, 0.8)
@@ -739,6 +823,7 @@ def test_window_grab() -> None:
           all(event.kind == "move" for event in cursor.events))
 
     cursor.events.clear()
+    feed(0.8, 0.10)
     feed(0.8, 0.10)
     feed(0.8, 0.8)
     check("a middle-only pinch still right-clicks",
@@ -882,7 +967,7 @@ def test_engine() -> None:
 def main() -> int:
     print("AirMouse test suite (no camera, nothing real is touched)")
     for fn in (test_features, test_poses, test_library, test_filters, test_gestures,
-               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_partial_release, test_index_only_pointing, test_swipe, test_window_grab, test_actions, test_engine):
+               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_partial_release, test_index_only_pointing, test_two_fingers, test_arrow_shortcuts, test_swipe, test_window_grab, test_actions, test_engine):
         fn()
     print("\n" + "=" * 62)
     print(f"{len(PASS)} passed, {len(FAIL)} failed")

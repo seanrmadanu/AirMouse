@@ -32,6 +32,19 @@ OPEN_HAND_CURL = 0.20
 #: A window grip needs both pinches to close within this long of each other,
 #: so a relaxed middle finger drifting toward the thumb cannot cancel a click.
 WINDOW_GRIP_WINDOW_S = 0.25
+#: Right click with the ring finger and pinky folded. The thumb also rests on
+#: the middle finger while merely pointing, so there it takes a quick tap: the
+#: thumb clearly away, then touching, then away again.
+RIGHT_TAP_OPEN = 0.50       # palm lengths that count as clearly away
+RIGHT_TAP_FRESH_S = 0.35    # how recently it must have been away
+RIGHT_TAP_MAX_S = 0.60      # touching longer than this is resting
+#: The middle finger meets the thumb less squarely than the index does.
+RIGHT_CLICK_MARGIN = 0.04
+#: Two fingers scroll only when held together. Recorded joined fingers measured
+#: 0.24-0.42 palm lengths apart; a V sign is wider and just parks the cursor.
+SCROLL_JOIN = 0.45
+SCROLL_PART = 0.55
+SCROLL_DELAY_S = 0.20
 
 
 @dataclass
@@ -62,6 +75,8 @@ class EngineStatus:
     pinch_pending: bool = False
     window_pending: bool = False
     open_hand: bool = False
+    two_fingers: bool = False
+    scrolling: bool = False
     snap_target: SnapTarget | None = None
     note: str = ""
 
@@ -72,10 +87,11 @@ class EngineStatus:
         if not self.tracking:
             return "Waiting for hand"
         for mode, label in (("window_drag", "Moving window"), ("drag", "Dragging"),
-                            ("scroll", "Scrolling"),
                             ("freeze", "Cursor parked"), ("precision", "Precision pointing")):
             if mode in self.modes:
                 return label
+        if self.two_fingers:
+            return "Scrolling" if self.scrolling else "Cursor held: join fingers to scroll"
         if self.open_hand:
             return "Open hand: wave to switch"
         if self.window_pending:
@@ -117,6 +133,7 @@ class Engine:
         }
         #: Where the palm sat when each pinch closed, to measure drag intent.
         self._pinch_origin = {name: np.zeros(2) for name in PINCH_CHANNELS}
+        self._loosen_right_click()
         self.swipe = SwipeDetector()
         self.sequences = SequenceMatcher(g.sequence_step_ms / 1000.0, g.sequence_window_ms / 1000.0)
         self.recorder: SequenceRecorder | None = None
@@ -125,6 +142,11 @@ class Engine:
         self._window_grip: WindowGrip | None = None
         self._gap_prev: float | None = None
         self._gap_speed = 0.0
+        self._thumb_away_at = -10.0     # thumb last clearly off the middle finger
+        self._right_near = 0            # frames in a row the thumb is at the middle finger
+        self._right_tap = False         # pinch2 closed in a pointing hand
+        self._two_up = False
+        self._joined_since: float | None = None
         self._window_wait_open = False
         self.active_modes: dict[str, str] = {}      # mode -> binding id
         self.recent_actions: list[str] = []
@@ -169,6 +191,7 @@ class Engine:
             pd.tap_max_s = g.click_max_ms / 1000.0
             pd.double_gap_s = g.double_click_ms / 1000.0
             pd.drag_move = g.drag_move_hand
+        self._loosen_right_click()
         self.sequences.step_s = g.sequence_step_ms / 1000.0
         self.sequences.window_s = g.sequence_window_ms / 1000.0
         self.mapper.region = list(self.settings.pointer.region)
@@ -178,6 +201,11 @@ class Engine:
         self.pointer.filter.beta = p.smoothing_beta
         self.pointer.deadzone.radius = p.deadzone_px
         self.pointer.deadzone.min_radius = p.deadzone_min_px
+
+    def _loosen_right_click(self) -> None:
+        det = self.pinches["pinch2"]
+        det.on_below += RIGHT_CLICK_MARGIN
+        det.off_above += RIGHT_CLICK_MARGIN
 
     # ---- recording -------------------------------------------------------
     def start_sequence_recording(self) -> None:
@@ -203,6 +231,9 @@ class Engine:
 
         if feat is None:
             self._gap_prev = None
+            self._two_up = False
+            self._right_near = 0
+            self._joined_since = None
             self._drop_window()
             self.stabilizer.reset()
             self._stable_match = P.PoseMatch("none", 0)
@@ -229,21 +260,29 @@ class Engine:
         anchor = np.array([float(feat.palm_center[0]), float(feat.palm_center[1])])
         hand = max(float(feat.scale), 1e-6)
         was_dragging = bool({"drag", "window_drag"} & self.active_modes.keys())
+        right_ok = self._right_click_eligible(feat, t)
         window_gesture = self._window_gesture(feat, anchor, hand, t)
         if window_gesture:
             # Let previous modes exit while reserving this grip for moving a window.
             events = [event for event in events if event.kind == "exit"]
             self.sequences.reset()
         else:
+            if right_ok:
+                events += self._favour_right_click(feat, t)
             for name, finger in PINCH_CHANNELS.items():
                 eligible = P.pinch_eligible(feat, finger)
+                if name == "pinch2":
+                    eligible = right_ok
+                elif name == "pinch" and right_ok and self._middle_nearer(feat):
+                    eligible = False
                 if name in CLICK_CHANNELS and any(
                         self.pinches[c].closed for c in CLICK_CHANNELS if c != name):
                     # One click at a time: a finger drifting toward the thumb
                     # during another pinch must not add a second click.
                     eligible = False
                 det = self.pinches[name]
-                if name == "pinch2" and det.closed and P.index_pointing(feat):
+                if (name == "pinch2" and det.closed and P.index_pointing(feat)
+                        and t - det.closed_at > RIGHT_TAP_MAX_S):
                     # A thumb resting on the middle finger, not a right click.
                     # Let go without clicking or the cursor would stay held.
                     events += det.cancel(t)
@@ -251,11 +290,21 @@ class Engine:
                 if not det.closed:
                     self._pinch_origin[name] = anchor
                 moved = float(np.linalg.norm(anchor - self._pinch_origin[name])) / hand
-                events += det.update(
+                fired = det.update(
                     float(feat.pinch[finger - 1]), t, eligible, moved,
                     snapped=name == "pinch" and self.pointer.snap.selected is not None,
                 )
+                events += fired
+                if name == "pinch2":
+                    if det.closed and not was_closed:
+                        self._right_tap = P.index_pointing(feat)
+                    elif (self._right_tap and self.control_enabled
+                            and any(e.name == "pinch2:tap" for e in fired)):
+                        # The cursor stayed live during the tap; click where
+                        # the user was aiming when it began.
+                        self.pointer.rewind(t, t - det.closed_at + 0.15)
                 if (det.closed and not was_closed and name in CLICK_CHANNELS
+                        and not (name == "pinch2" and self._right_tap)
                         and self.control_enabled and not self.active_modes.keys() & {"drag", "scroll"}):
                     # Put the click back where the user aimed before the
                     # fingers started closing.
@@ -287,13 +336,18 @@ class Engine:
         elif dragging:
             modes = {"drag"}
         closing = self._pinch_closing(feat, dt)
+        two_up, scrolling = self._two_fingers(feat, t, dragging or window_gesture)
+        if self.settings.gestures.scroll_style != "point":
+            scrolling = "scroll" in modes
+        scrolling = scrolling and "scroll" in modes
         if self.control_enabled:
             self.pointer.update(
                 feat, t, dt,
                 freeze=not dragging and ("freeze" in modes or self._window_grip is not None
-                                         or closing or self._open_hand(feat)
-                                         or any(self.pinches[c].closed for c in CLICK_CHANNELS)),
-                scroll="scroll" in modes,
+                                         or closing or self._open_hand(feat) or two_up
+                                         or self.pinches["pinch"].closed
+                                         or (self.pinches["pinch2"].closed and not self._right_tap)),
+                scroll=scrolling,
                 precision="precision" in modes,
                 snapping=not dragging and not was_dragging,
             )
@@ -314,6 +368,8 @@ class Engine:
             pinch_pending=self.pinches["pinch"].closed,
             window_pending=self._window_grip is not None,
             open_hand=self._open_hand(feat),
+            two_fingers=two_up or scrolling,
+            scrolling=scrolling,
             snap_target=self.pointer.snap.selected,
             recent=tuple(self.recent_actions[-6:]),
             sequence_progress=tuple(self.sequences.recent[-4:]),
@@ -322,6 +378,53 @@ class Engine:
             note=self._feedback if t < self._feedback_until else "",
         )
         return self.status
+
+    def _middle_nearer(self, feat: HandFeatures) -> bool:
+        """The thumb is meeting the middle finger and the index is just close by."""
+        return bool(feat.pinch[1] < self.pinches["pinch2"].on_below
+                    and feat.pinch[1] < feat.pinch[0] - 0.05
+                    and not self.pinches["pinch"].closed)
+
+    def _favour_right_click(self, feat: HandFeatures, t: float) -> list[GestureEvent]:
+        """Undo a left pinch that the index only brushed on the way."""
+        left = self.pinches["pinch"]
+        if (left.closed and not left.holding and t - left.closed_at < 0.15
+                and feat.pinch[1] < self.pinches["pinch2"].on_below
+                and feat.pinch[1] < feat.pinch[0] - 0.05):
+            return left.cancel(t)
+        return []
+
+    def _right_click_eligible(self, feat: HandFeatures, t: float) -> bool:
+        if feat.pinch[1] > RIGHT_TAP_OPEN:
+            self._thumb_away_at = t
+        near = feat.pinch[1] < self.pinches["pinch2"].on_below
+        self._right_near = self._right_near + 1 if near else 0
+        if P.index_pointing(feat):
+            # Two frames of contact: tracking of a folded finger is jumpy.
+            return bool(self._right_near >= 2 and feat.curls[2] < 0.90
+                        and t - self._thumb_away_at < RIGHT_TAP_FRESH_S)
+        return P.pinch_eligible(feat, 2)
+
+    def _two_fingers(self, feat: HandFeatures, t: float, busy: bool) -> tuple[bool, bool]:
+        """(cursor held, scrolling) for index and middle raised together.
+
+        The cursor stops the moment the middle finger comes up, so whatever is
+        under it keeps the scroll. Fingers held together then scroll; a V sign
+        only holds the cursor.
+        """
+        up = (not busy and P.two_fingers_up(feat)
+              and any(b.enabled and b.mode == "scroll" for b in self.bindings.bindings)
+              and not any(self.pinches[c].closed for c in CLICK_CHANNELS))
+        if up and not self._two_up and self.control_enabled and self.pointer.tracking:
+            # Raising the finger nudged the aim; go back to before it.
+            self.pointer.rewind(t, 0.15)
+        self._two_up = up
+        spread = P.finger_spread(feat)
+        if not up or spread > (SCROLL_JOIN if self._joined_since is None else SCROLL_PART):
+            self._joined_since = None
+        elif self._joined_since is None:
+            self._joined_since = t
+        return up, self._joined_since is not None and t - self._joined_since >= SCROLL_DELAY_S
 
     @staticmethod
     def _open_hand(feat: HandFeatures) -> bool:

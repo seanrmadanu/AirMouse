@@ -14,7 +14,7 @@ from ..vision.features import HandFeatures, anchor_point
 from ..vision.filters import OneEuroFilter, StickyDeadzone
 
 #: How much cursor history to keep for rewinding a click, in seconds.
-HISTORY_S = 0.6
+HISTORY_S = 1.2
 
 
 class PointerController:

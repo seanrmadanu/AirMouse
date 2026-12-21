@@ -734,12 +734,12 @@ class SettingsPage(Page):
     # ---- Scrolling -------------------------------------------------------
     def _build_scrolling(self, body) -> None:
         g = self._group(body, "Speed and direction")
-        self._slider(g, "Scroll speed", 0.5, 10.0, "gestures", "scroll_gain", "{:.1f}", 0.1)
+        self._slider(g, "Scroll speed", 300, 4000, "gestures", "scroll_speed", "{:.0f}", 100)
         self._toggle(g, "Reverse direction", self.app.settings.gestures.scroll_invert_y,
                      self._set_scroll_invert,
-                     "Off: the page follows your hand. On: it moves the other way.")
+                     "Off: fingers up scrolls up. On: fingers up scrolls down.")
         self._reset(body, [("gestures", f) for f in (
-            "scroll_gain", "scroll_invert_x", "scroll_invert_y")])
+            "scroll_speed", "scroll_invert_x", "scroll_invert_y")])
 
     def _set_scroll_invert(self, value: bool) -> None:
         self.app.settings.gestures.scroll_invert_x = value
@@ -884,8 +884,9 @@ class HelpPage(Page):
                      "Open your fingers to release."),
             ("Move window", "Aim at a window’s title bar. Touch thumb, index and middle fingertips "
                             "together, then move your hand. Open your fingers to drop the window."),
-            ("Scroll", "Hold index and middle together and point them up to scroll up, or "
-                       "down to scroll down. Tilt further to scroll faster; level stops."),
+            ("Scroll", "Raise your middle finger next to your index and the cursor holds still. "
+                       "Keep the two fingers together and point up or down to scroll; tilt "
+                       "further to go faster. Spread them apart to stop."),
             ("Reposition", "Make a fist to park the cursor, move your hand somewhere "
                            "comfortable, then open up again - like lifting a mouse."),
             ("Fine aim", "Index and pinky up slows the cursor right down."),
