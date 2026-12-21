@@ -5,19 +5,23 @@ import threading
 import time
 from dataclasses import dataclass
 
+import cv2
 import numpy as np
 
-from .config import Settings
+from .config import HABITS_PATH, Settings
 from .control.cursor import Cursor
 from .control.keyboard import Keyboard
 from .control.screen import ScreenMapper
-from .control.targets import DesktopTargets
+from .control.targets import ClickHabits, DesktopTargets
 from .engine.bindings import BindingStore
 from .engine.engine import Engine, EngineStatus
 from .vision.camera import Camera, CameraError
 from .vision.landmarker import HandTracker
 from .vision.library import PoseLibrary
 from .vision.primary import PrimaryHand
+
+
+PREVIEW_WIDTH = 640
 
 
 @dataclass
@@ -51,6 +55,7 @@ class Runtime:
         if not dry_run:
             desktop = DesktopTargets()
             self.engine.pointer.snap.desktop = desktop
+            self.engine.pointer.snap.habits = ClickHabits(HABITS_PATH)
             self.engine.window_title_bar = desktop.title_bar
 
         self.primary = PrimaryHand(settings.camera.primary_hand)
@@ -109,6 +114,7 @@ class Runtime:
             self._thread.join(timeout=2.0)
             self._thread = None
         self.engine.set_control(False)
+        self.engine.pointer.snap.habits.save()
         self._teardown()
         self.started = False
 
@@ -132,7 +138,6 @@ class Runtime:
                 time.sleep(0.004)
                 continue
             self._last_seq = seq
-            frame = frame.copy()
 
             now = time.perf_counter()
             d0 = now
@@ -162,8 +167,12 @@ class Runtime:
             if dt > 0:
                 fps = 0.9 * fps + 0.1 * (1.0 / dt) if fps else 1.0 / dt
 
+            # The preview needs far less detail than the tracker.
+            h, w = frame.shape[:2]
+            view = frame if w <= PREVIEW_WIDTH else cv2.resize(
+                frame, (PREVIEW_WIDTH, round(h * PREVIEW_WIDTH / w)), interpolation=cv2.INTER_LINEAR)
             with self._lock:
-                self._snapshot = Snapshot(status, frame, fps, detect_ms)
+                self._snapshot = Snapshot(status, view, fps, detect_ms)
 
             if self.camera is not None and self.camera.error:
                 self.error = self.camera.error

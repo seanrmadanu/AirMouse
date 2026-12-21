@@ -6,6 +6,10 @@ from dataclasses import dataclass
 from math import hypot, isfinite
 from time import monotonic
 
+import hashlib
+import json
+from pathlib import Path
+
 import ApplicationServices as AX
 
 #: How close the aim must come to a control's edge before the cursor jumps to
@@ -19,6 +23,17 @@ AMBIGUITY_DISTANCE = 6.0
 #: Once past a snapped button's edge, the aim moves to a neighbor as soon as it
 #: is this much closer to the neighbor.
 HOP_MARGIN = 2.0
+#: Like a phone keyboard growing the likely next key: the choice between nearby
+#: controls uses where the hand is heading (this far ahead, in seconds) and how
+#: often each control has been clicked, worth up to this many points.
+LOOK_AHEAD_S = 0.10
+FAMILIAR_BONUS = 10.0
+#: Faster than this the hand is travelling past controls, not choosing one.
+TRAVEL_SPEED = 1100.0
+#: Close, minimize and zoom only attract the cursor from this near. They sit
+#: beside everything and a stray click on them loses the window.
+CAREFUL_DISTANCE = 3.0
+CAREFUL_SUBROLES = ("AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton")
 PROBE_AGE = 0.25
 
 #: Roles that are clickable in their own right.
@@ -39,6 +54,7 @@ class SnapTarget:
     label: str
     bounds: tuple[float, float, float, float]
     key: str = ""
+    careful: bool = False       # needs deliberate aim: close, minimize, zoom
 
     @property
     def center(self) -> Point:
@@ -51,44 +67,129 @@ class SnapTarget:
         return hypot(max(x0 - x, x - x1, 0), max(y0 - y, y - y1, 0))
 
 
+class ClickHabits:
+    """Which controls get clicked, so frequent ones win a close call.
+
+    Only a short hash of each control's name and size is kept, never the name.
+    """
+
+    LIMIT = 300
+
+    def __init__(self, path: Path | None = None):
+        self.path = path
+        self._counts: dict[str, float] = {}
+        if path is not None:
+            try:
+                saved = json.loads(path.read_text())
+                self._counts = {str(k): float(v) for k, v in saved.items()}
+            except (OSError, ValueError, AttributeError, TypeError):
+                pass
+
+    @staticmethod
+    def _key(target: SnapTarget) -> str:
+        x0, y0, x1, y1 = target.bounds
+        text = f"{target.key}|{target.label}|{round((x1 - x0) / 4)}x{round((y1 - y0) / 4)}"
+        return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+    def add(self, target: SnapTarget) -> None:
+        # Older clicks fade, so habits follow what the user does now.
+        self._counts = {k: v * 0.99 for k, v in self._counts.items()}
+        key = self._key(target)
+        self._counts[key] = self._counts.get(key, 0.0) + 1.0
+        if len(self._counts) > self.LIMIT:
+            del self._counts[min(self._counts, key=self._counts.get)]
+
+    def bonus(self, target: SnapTarget) -> float:
+        n = self._counts.get(self._key(target), 0.0)
+        return FAMILIAR_BONUS * n / (n + 4.0)
+
+    def save(self) -> None:
+        if self.path is None or not self._counts:
+            return
+        try:
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._counts))
+            tmp.replace(self.path)
+        except OSError:
+            pass
+
+
+def _innermost(targets: list[SnapTarget], point: Point) -> list[SnapTarget]:
+    """Drop a control that wraps another one the aim is on, such as a row's button."""
+    def wraps(a: SnapTarget, b: SnapTarget) -> bool:
+        return (a != b and a.bounds != b.bounds
+                and a.bounds[0] <= b.bounds[0] and a.bounds[1] <= b.bounds[1]
+                and a.bounds[2] >= b.bounds[2] and a.bounds[3] >= b.bounds[3])
+    return [t for t in targets
+            if not any(wraps(t, u) and u.distance(point) <= AMBIGUITY_DISTANCE for u in targets)]
+
+
 class TargetSnap:
     def __init__(self, desktop: DesktopTargets | None = None):
         self.local_targets: tuple[SnapTarget, ...] = ()
         self.desktop = desktop
         self.selected: SnapTarget | None = None
         self._confirmed = 0.0
+        self.habits = ClickHabits()
 
-    def select(self, point: Point) -> SnapTarget | None:
+    def learn(self) -> None:
+        """The user just clicked; remember what on."""
+        if self.selected is not None:
+            self.habits.add(self.selected)
+
+    def select(self, point: Point, velocity: Point = (0.0, 0.0)) -> SnapTarget | None:
+        """The control the user means, or None. ``velocity`` is in points/s."""
         now = monotonic()
+        ahead = (point[0] + velocity[0] * LOOK_AHEAD_S, point[1] + velocity[1] * LOOK_AHEAD_S)
         local = self.local_targets
         desktop = self.desktop.near(point) if self.desktop else ()
         # The app's own widgets may also be exposed through macOS.
         local_bounds = {target.bounds for target in local}
-        targets = (*local, *(target for target in desktop if target.bounds not in local_bounds))
-        ranked = sorted((t.distance(point), i, t) for i, t in enumerate(targets))
-        nearest = ranked[0] if ranked else None
-        clear = nearest is not None and (
-            len(ranked) == 1 or ranked[1][0] - nearest[0] >= AMBIGUITY_DISTANCE
-        )
+        targets = _innermost(
+            [*local, *(target for target in desktop if target.bounds not in local_bounds)], point)
         current = self.selected
         if current in targets:
             self._confirmed = now
-        if (current is not None and current.distance(point) <= RELEASE_DISTANCE
-                and (current in targets or (not current.key and now - self._confirmed < PROBE_AGE))):
+        if hypot(*velocity) > TRAVEL_SPEED:
+            self.selected = None
+            return None
+
+        def cost(target: SnapTarget) -> float:
+            """Distance to the aim, now and where it is heading. Lower is likelier."""
+            return 0.6 * target.distance(point) + 0.4 * target.distance(ahead)
+
+        def reachable(target: SnapTarget) -> bool:
+            limit = CAREFUL_DISTANCE if target.careful else SNAP_DISTANCE
+            return target.distance(point) <= limit
+
+        ranked = sorted((cost(t) - self.habits.bonus(t), i, t)
+                        for i, t in enumerate(targets) if reachable(t))
+        # An aim resting on a control means that control, however close the next.
+        inside = [t for t in targets if t.distance(point) == 0]
+        if len(inside) == 1 and inside[0].distance(ahead) <= AMBIGUITY_DISTANCE:
+            pick = inside[0]
+        elif ranked and (len(ranked) == 1 or ranked[1][0] - ranked[0][0] >= AMBIGUITY_DISTANCE):
+            pick = ranked[0][2]
+        else:
+            pick = None
+
+        known = current in targets or (
+            current is not None and not current.key and now - self._confirmed < PROBE_AGE)
+        if current is not None and known and cost(current) <= RELEASE_DISTANCE:
             # A neighboring button takes over as soon as the aim is clearly
             # closer to it, so hopping along a toolbar takes little travel.
             others = [r for r in ranked if r[2] != current]
-            hop = (others and others[0][0] + HOP_MARGIN <= current.distance(point)
-                   and (len(others) == 1 or others[1][0] - others[0][0] >= AMBIGUITY_DISTANCE))
-            if not hop:
+            rival = others[0][2] if others and (
+                len(others) == 1 or others[1][0] - others[0][0] >= AMBIGUITY_DISTANCE) else None
+            if pick is not None and pick != current:
+                rival = pick
+            if rival is None or cost(rival) + HOP_MARGIN > cost(current):
                 return current
-            self.selected = others[0][2]
+            pick = rival
+        self.selected = pick
+        if pick is not None:
             self._confirmed = now
-            return self.selected
-        self.selected = nearest[2] if clear and nearest[0] <= SNAP_DISTANCE else None
-        if self.selected is not None:
-            self._confirmed = now
-        return self.selected
+        return pick
 
     def clear(self) -> None:
         self.selected = None
@@ -116,7 +217,7 @@ class DesktopTargets:
             self._requested = now
         if self._sample is not None:
             t, (x, y), targets = self._sample
-            if now - t < PROBE_AGE and hypot(point[0] - x, point[1] - y) <= SNAP_DISTANCE:
+            if now - t < PROBE_AGE and hypot(point[0] - x, point[1] - y) <= 2 * SNAP_DISTANCE:
                 return targets
         return ()
 
@@ -158,7 +259,8 @@ def _button(element) -> SnapTarget | None:
         return None
     label = (_attribute(element, AX.kAXTitleAttribute)
              or _attribute(element, AX.kAXDescriptionAttribute) or "Button")
-    return SnapTarget(str(label), bounds)
+    return SnapTarget(str(label), bounds,
+                      careful=_attribute(element, AX.kAXSubroleAttribute) in CAREFUL_SUBROLES)
 
 
 def _bounds(element) -> tuple[float, float, float, float] | None:

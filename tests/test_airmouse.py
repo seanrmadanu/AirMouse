@@ -1097,10 +1097,148 @@ def test_engine() -> None:
     check("disarming releases everything", not cur.held_buttons and not eng.active_modes)
 
 
+def test_scroll_lock() -> None:
+    section("Nothing opens while scrolling")
+    st = Settings()
+    st.control_enabled = True
+    cur = Cursor(dry_run=True)
+    cur.location = lambda: (600.0, 400.0)
+    eng = Engine(st, PoseLibrary(), BindingStore(), cur, Keyboard(dry_run=True))
+    t = 0.0
+
+    def show(pose, frames, **kw):
+        nonlocal t
+        for _ in range(frames):
+            t += 1 / 30
+            eng.process(F.extract(S.pose(pose, center=(0.6, 0.6), **kw), "Right"), t)
+
+    def presses():
+        return len([e for e in cur.events if e.kind == "press"])
+
+    show("point", 15)
+    show("peace", 20)
+    check("two joined fingers scroll", any(e.kind == "scroll" for e in cur.events))
+    aim = cur.position
+    # Recorded: turning the hand over reads as pinches and fists for a while.
+    for pose in ("pinch", "point", "pinch", "fist", "pinch", "point", "fist"):
+        show(pose, 3 if pose != "point" else 1)
+    check("turning the hand over does not click", presses() == 0, f"{presses()} clicks")
+    check("or move the cursor", cur.position == aim)
+    show("point", 8)
+    check("pointing again unlocks", not eng.status.scroll_lock)
+    show("pinch", 4)
+    show("point", 4)
+    check("and the next pinch clicks", presses() == 1, f"{presses()} clicks")
+    show("peace", 20)
+    for _ in range(45):
+        t += 1 / 30
+        eng.process(None, t)
+    check("losing the hand for a while unlocks too", not eng._scroll_lock)
+
+
+def test_prediction() -> None:
+    from airmouse.control.targets import ClickHabits, SnapTarget, TargetSnap
+    section("Guessing the intended control")
+
+    def snap_with(*targets):
+        snap = TargetSnap()
+        snap.local_targets = targets
+        return snap
+
+    a, b = SnapTarget("A", (100, 100, 140, 122)), SnapTarget("B", (100, 122, 140, 144))
+    check("resting on a control picks it even when the next one touches it",
+          snap_with(a, b).select((120, 119)) == a)
+    row, btn = SnapTarget("Row", (0, 100, 400, 140)), SnapTarget("Go", (350, 110, 380, 130))
+    check("a button inside a clickable row wins when aimed at", snap_with(row, btn).select((360, 120)) == btn)
+    check("and the row wins elsewhere", snap_with(row, btn).select((100, 120)) == row)
+
+    left, right = SnapTarget("L", (100, 100, 130, 120)), SnapTarget("R", (150, 100, 180, 120))
+    check("halfway between two controls is undecided", snap_with(left, right).select((140, 110)) is None)
+    check("the way the hand is heading decides",
+          snap_with(left, right).select((140, 110), (250, 0)) == right
+          and snap_with(left, right).select((140, 110), (-250, 0)) == left)
+    snap = snap_with(left, right)
+    snap.selected = left
+    for _ in range(12):
+        snap.learn()
+    snap.clear()
+    check("a control clicked often wins the tie", snap.select((140, 110)) == left)
+    check("but never steals an aim that is on another", snap.select((152, 110)) == right)
+    check("a fast pass does not grab controls", snap_with(left).select((110, 110), (2000, 0)) is None)
+
+    close = SnapTarget("Close", (100, 100, 114, 114), careful=True)
+    check("window buttons need deliberate aim", snap_with(close).select((125, 107)) is None
+          and snap_with(close).select((108, 107)) == close)
+
+    path = Path(tempfile.mkdtemp()) / "habits.json"
+    habits = ClickHabits(path)
+    habits.add(SnapTarget("Secret plan", (0, 0, 50, 20)))
+    habits.save()
+    check("habits survive a restart", ClickHabits(path).bonus(SnapTarget("Secret plan", (5, 5, 55, 25))) > 0)
+    check("without storing any names", "Secret" not in path.read_text())
+
+
+def test_glide() -> None:
+    section("Smooth cursor between camera frames")
+    cur = Cursor(dry_run=True)
+    sent = []
+    cur._post = lambda kind, x, y, *a: sent.append((x, y))
+    cur._post_scroll = lambda dx, dy: sent.append(dy)
+    cur._start_glide = lambda: None         # step it by hand, touching nothing
+    cur.dry_run = False
+    cur._pos = cur._shown = (100.0, 100.0)
+    cur.glide_to(140.0, 100.0)
+    for _ in range(4):
+        cur._glide_step(1 / 120)
+    xs = [p[0] for p in sent]
+    check("one camera frame becomes several small steps",
+          len(xs) == 4 and xs == sorted(xs) and max(np.diff([100.0, *xs])) < 20, str(np.round(xs, 1)))
+    check("most of the way there within a frame", xs[-1] > 134, f"{xs[-1]:.1f} of 140")
+    sent.clear()
+    cur.press()
+    check("a click lands exactly on the aim, not mid-glide", sent[-1] == (140.0, 100.0))
+    cur.release()
+    sent.clear()
+    cur.scroll(dy=47)
+    for _ in range(30):
+        cur._glide_step(1 / 120)
+    check("a scroll is spread out and none of it is lost", sum(sent) == 47 and len(sent) > 4, str(sent))
+    cur.scroll(dy=47)
+    cur.scroll(dy=-10)
+    check("changing direction drops what was left", cur._scroll_left[1] == -10)
+    cur.dry_run = True
+
+
+def test_misread_frame() -> None:
+    section("One misread frame")
+    st = Settings()
+    cur = Cursor(dry_run=True)
+    pc = PointerController(st.pointer, st.gestures, ScreenMapper(st.pointer.region), cur)
+    pc.mapper.bounds = (0, 0, 1280, 832)
+    cur.location = lambda: (640.0, 400.0)
+    t = 0.0
+
+    def at(x):
+        nonlocal t
+        t += 1 / 30
+        pc.update(F.extract(S.pose("point", center=(x, 0.6)), "Right"), t, 1 / 30, snapping=False)
+        return cur.position[0]
+
+    for _ in range(20):
+        rest = at(0.5)
+    spike = at(0.85)
+    back = at(0.5)
+    check("a one-frame jump does not move the cursor", abs(spike - rest) < 8 and abs(back - rest) < 8,
+          f"{spike - rest:.1f}, {back - rest:.1f}")
+    for _ in range(12):
+        far = at(0.85)
+    check("a real move still gets there", far - rest > 250, f"{far - rest:.0f}")
+
+
 def main() -> int:
     print("AirMouse test suite (no camera, nothing real is touched)")
     for fn in (test_features, test_poses, test_library, test_filters, test_gestures,
-               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_partial_release, test_index_only_pointing, test_two_fingers, test_scroll_down_rough_tracking, test_scroll_down_hidden_fingers, test_pointing_glitches, test_primary_hand, test_arrow_shortcuts, test_swipe, test_window_grab, test_actions, test_engine):
+               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_partial_release, test_index_only_pointing, test_two_fingers, test_scroll_down_rough_tracking, test_scroll_down_hidden_fingers, test_pointing_glitches, test_scroll_lock, test_prediction, test_glide, test_misread_frame, test_primary_hand, test_arrow_shortcuts, test_swipe, test_window_grab, test_actions, test_engine):
         fn()
     print("\n" + "=" * 62)
     print(f"{len(PASS)} passed, {len(FAIL)} failed")

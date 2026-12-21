@@ -48,6 +48,17 @@ SCROLL_DELAY_S = 0.20
 #: Fingers pointed down hide the rest of the hand, so its shape reads badly and
 #: the hand drops out for a few frames. A scroll rides through gaps this long.
 SCROLL_GRACE_S = 0.25
+#: Turning the hand over between scrolling up and down passes through shapes
+#: that read as a pinch or a fist. After a scroll nothing clicks and the cursor
+#: stays put until the index finger has clearly pointed again for this many
+#: frames, or the hand has been out of view for a while.
+SCROLL_REARM_FRAMES = 4
+SCROLL_REARM_LOST_S = 1.0
+#: How long after scrolling a flipped hand is still read as scrolling.
+SCROLL_FLIP_S = 1.2
+#: Below this palm length (in image units) the hand is far away and its tracking noisy, so
+#: a pinch must show in two frames running before it counts.
+FAR_HAND = 0.11
 
 
 @dataclass
@@ -80,6 +91,7 @@ class EngineStatus:
     open_hand: bool = False
     two_fingers: bool = False
     scrolling: bool = False
+    scroll_lock: bool = False
     snap_target: SnapTarget | None = None
     note: str = ""
 
@@ -95,6 +107,8 @@ class EngineStatus:
                 return label
         if self.two_fingers:
             return "Scrolling" if self.scrolling else "Cursor held: join fingers to scroll"
+        if self.scroll_lock:
+            return "Scroll paused: point to move"
         if self.open_hand:
             return "Open hand: wave to switch"
         if self.window_pending:
@@ -154,6 +168,11 @@ class Engine:
         self._thumb_far = 0             # frames the thumb has been clear of the middle finger
         self._down = False              # two fingers pointed at the floor
         self._scroll_feat: HandFeatures | None = None   # last hand that was scrolling
+        self._scrolled_at = -10.0
+        self._scroll_lock = False       # scrolled, and not clearly pointing since
+        self._rearm = 0
+        self._seen_at = -10.0
+        self._left_near = 0             # frames in a row the thumb is at the index
         self._joined_since: float | None = None
         self._window_wait_open = False
         self.active_modes: dict[str, str] = {}      # mode -> binding id
@@ -187,6 +206,8 @@ class Engine:
             self._announce("Button released")
         self.cursor.release_all()
         self.active_modes.clear()
+        self._scroll_lock = False
+        self._scrolled_at = -10.0
         for detector in self.pinches.values():
             detector.reset()
         self.pointer.reset()
@@ -235,6 +256,8 @@ class Engine:
     def process(self, feat: HandFeatures | None, t: float) -> EngineStatus:
         dt = 1.0 / 30.0 if self._last_t is None else max(t - self._last_t, 1e-4)
         self._last_t = t
+        if feat is not None:
+            self._seen_at = t
         events: list[GestureEvent] = []
 
         if feat is None and self._scroll_feat is not None:
@@ -246,7 +269,9 @@ class Engine:
         if feat is None:
             self._gap_prev = None
             self._two_up = self._down = False
-            self._right_near = self._thumb_far = 0
+            self._right_near = self._thumb_far = self._left_near = self._rearm = 0
+            if t - self._seen_at > SCROLL_REARM_LOST_S:
+                self._scroll_lock = False
             self._joined_since = None
             self._drop_window()
             self.stabilizer.reset()
@@ -276,10 +301,12 @@ class Engine:
         was_dragging = bool({"drag", "window_drag"} & self.active_modes.keys())
         right_ok = self._right_click_eligible(feat, t)
         # Fingers pointed down look like pinches and open hands; they only scroll.
-        self._down = not was_dragging and P.two_fingers_down(feat, self._down)
-        if self._down:
+        self._down = not was_dragging and P.two_fingers_down(
+            feat, self._down, self._scroll_lock and t - self._scrolled_at < SCROLL_FLIP_S)
+        self._update_scroll_lock(feat)
+        if self._down or self._scroll_lock:
             self._drop_window()
-        window_gesture = not self._down and self._window_gesture(feat, anchor, hand, t)
+        window_gesture = not (self._down or self._scroll_lock) and self._window_gesture(feat, anchor, hand, t)
         if window_gesture:
             # Let previous modes exit while reserving this grip for moving a window.
             events = [event for event in events if event.kind == "exit"]
@@ -299,14 +326,16 @@ class Engine:
                     # during another pinch must not add a second click.
                     eligible = False
                 det = self.pinches[name]
-                if self._down:
+                if self._down or self._scroll_lock:
                     events += det.cancel(t)
                 if (name == "pinch2" and det.closed and P.index_pointing(feat)
                         and t - det.closed_at > RIGHT_TAP_MAX_S):
                     # A thumb resting on the middle finger, not a right click.
                     # Let go without clicking or the cursor would stay held.
                     events += det.cancel(t)
-                if self._down or self._scroll_feat is not None:
+                if name == "pinch" and hand < FAR_HAND and self._left_near < 2:
+                    eligible = False
+                if self._down or self._scroll_lock or self._scroll_feat is not None:
                     eligible = False        # a passing thumb is not a click
                 was_closed = det.closed
                 if not det.closed:
@@ -362,11 +391,14 @@ class Engine:
         if self.settings.gestures.scroll_style != "point":
             scrolling = "scroll" in modes
         self._scroll_feat = feat if scrolling and self.control_enabled else None
+        if self._scroll_feat is not None and self.settings.gestures.scroll_style == "point":
+            self._scroll_lock, self._rearm, self._scrolled_at = True, 0, t
         if self.control_enabled:
             self.pointer.update(
                 feat, t, dt,
                 freeze=not dragging and ("freeze" in modes or self._window_grip is not None
                                          or closing or self._open_hand(feat) or two_up
+                                         or self._scroll_lock
                                          or self.pinches["pinch"].closed
                                          or (self.pinches["pinch2"].closed and not self._right_tap)),
                 scroll=scrolling,
@@ -392,6 +424,7 @@ class Engine:
             open_hand=self._open_hand(feat),
             two_fingers=two_up or scrolling,
             scrolling=scrolling,
+            scroll_lock=self._scroll_lock,
             snap_target=self.pointer.snap.selected,
             recent=tuple(self.recent_actions[-6:]),
             sequence_progress=tuple(self.sequences.recent[-4:]),
@@ -400,6 +433,20 @@ class Engine:
             note=self._feedback if t < self._feedback_until else "",
         )
         return self.status
+
+    def _update_scroll_lock(self, feat: HandFeatures) -> None:
+        """Let clicks and movement back in once the finger clearly points again."""
+        near = feat.pinch[0] < self.pinches["pinch"].off_above
+        self._left_near = self._left_near + 1 if near else 0
+        if not self._scroll_lock:
+            return
+        tip, base = feat.raw[8], feat.raw[5]
+        pointing = (not self._down and feat.curls[1] < 0.35 and feat.curls[2] > 0.35
+                    and feat.pinch[0] > 0.5 and tip[1] < base[1])
+        open_hand = self._open_hand(feat) and not self._down and P.two_finger_rise(feat) > 0.5
+        self._rearm = self._rearm + 1 if pointing or open_hand else 0
+        if self._rearm >= SCROLL_REARM_FRAMES:
+            self._scroll_lock = False
 
     def _middle_nearer(self, feat: HandFeatures) -> bool:
         """The thumb is meeting the middle finger and the index is just close by."""
@@ -467,7 +514,8 @@ class Engine:
             self._parted_since = None
         else:
             self._parted_since = None
-        return up, self._joined_since is not None and t - self._joined_since >= SCROLL_DELAY_S
+        return up, self._joined_since is not None and t - self._joined_since >= (
+            SCROLL_DELAY_S / 2 if self._scroll_lock else SCROLL_DELAY_S)
 
     @staticmethod
     def _open_hand(feat: HandFeatures) -> bool:
@@ -579,6 +627,8 @@ class Engine:
             ]
         self.runner.last_error = None
         self.runner.run_all(resolved)
+        if any(a.type in ("mouse.click", "mouse.double_click", "mouse.right_click") for a in resolved):
+            self.pointer.snap.learn()
         if self.runner.last_error:
             self._announce("Action failed")
         else:

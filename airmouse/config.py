@@ -20,6 +20,7 @@ def _home() -> Path:
 HOME = _home()
 CONFIG_PATH = HOME / "config.json"
 POSES_PATH = HOME / "poses.json"
+HABITS_PATH = HOME / "habits.json"
 BINDINGS_PATH = HOME / "bindings.json"
 MODELS_DIR = HOME / "models"
 MODEL_NAME = "hand_landmarker.task"
@@ -32,10 +33,12 @@ MODEL_URL = (
 #: installs. A saved config overrides code defaults key by key, so without this
 #: a tuning fix is silently cancelled by whatever the user already has on disk -
 #: the fix ships, and nothing changes for exactly the people who needed it.
-SETTINGS_VERSION = 9
+SETTINGS_VERSION = 10
 
 #: Per-version keys to drop when upgrading, so the new default takes effect.
 STALE_ON_UPGRADE: dict[int, dict[str, tuple[str, ...]]] = {
+    # Full camera detail, so a hand across the room is still sharp.
+    10: {"camera": ("width", "height")},
     # Both hands are tracked so the primary one can be told apart.
     9: {"camera": ("max_hands",)},
     # Aim with the index finger's tilt, so the palm can stay still.
@@ -106,8 +109,10 @@ def model_path() -> Path:
 @dataclass
 class CameraSettings:
     index: int = 0
-    width: int = 640
-    height: int = 480
+    # The tracker crops to the hand, so detail matters more than frame size: at
+    # 640 wide a hand two arm's lengths away is only about 50 pixels.
+    width: int = 1760
+    height: int = 1328
     mirror: bool = True          # selfie view; makes hand motion match cursor motion
     max_hands: int = 2           # both are seen; only the primary one steers
     primary_hand: str = "Right"  # "Right" | "Left"

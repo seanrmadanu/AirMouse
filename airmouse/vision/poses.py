@@ -127,14 +127,21 @@ def two_finger_rise(feat: F.HandFeatures) -> float:
     return -float(v[1]) / n if n > 1e-6 else 0.0
 
 
-def two_fingers_down(feat: F.HandFeatures, already: bool = False) -> bool:
+def two_fingers_down(feat: F.HandFeatures, already: bool = False,
+                     flipping: bool = False) -> bool:
     """Index and middle pointed at the floor.
 
     The hand then hides its own ring finger, pinky and thumb. Recorded frames
     show them guessed as straight and touching the thumb, so the shape reads as
     "four" or a pinch. Only the two visible fingers can be trusted, and no
     other gesture points them down.
+
+    ``flipping`` is for a hand that was scrolling a moment ago. From across the
+    room the flipped fingers read as half bent, but still hang lower than those
+    of a fist, which recorded frames put at -0.41 to -0.62.
     """
+    if flipping and max(feat.curls[1], feat.curls[2]) < 0.80 and two_finger_rise(feat) < -0.66:
+        return True
     curl, drop = (0.45, 0.45) if already else (0.30, 0.70)
     return bool(max(feat.curls[1], feat.curls[2]) < curl and two_finger_rise(feat) < -drop)
 

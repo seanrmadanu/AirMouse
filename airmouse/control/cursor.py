@@ -5,6 +5,8 @@ cursor - used by the tests and by the app before Accessibility is granted.
 """
 from __future__ import annotations
 
+import math
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -34,12 +36,24 @@ class RecordedEvent:
     t: float = field(default_factory=time.perf_counter)
 
 
+#: The camera delivers about 30 positions a second and the display draws 60 or
+#: more, so moving only when a frame arrives looks like stepping. Between frames
+#: the pointer glides to the newest aim at this rate and time constant.
+GLIDE_HZ = 120.0
+GLIDE_S = 0.016
+
+
 class Cursor:
     def __init__(self, dry_run: bool = False):
         self.dry_run = dry_run
         self.events: list[RecordedEvent] = []
         self._held: set[str] = set()
         self._pos = self.location()
+        self._shown = self._pos                 # where the pointer is drawn
+        self._scroll_left = [0.0, 0.0]          # wheel travel still to send
+        self._lock = threading.RLock()
+        self._wake = threading.Event()
+        self._glider: threading.Thread | None = None
 
     # ---- helpers ---------------------------------------------------------
     def location(self) -> tuple[float, float]:
@@ -72,6 +86,55 @@ class Cursor:
         self._record(RecordedEvent("move", x, y))
         if self.dry_run:
             return
+        with self._lock:
+            self._show(self._pos)
+
+    def glide_to(self, x: float, y: float) -> None:
+        """Move smoothly. ``position``, and any click, is the destination at once."""
+        if self.dry_run:
+            self.move_to(x, y)
+            return
+        with self._lock:
+            self._pos = (float(x), float(y))
+            self._record(RecordedEvent("move", x, y))
+        self._start_glide()
+
+    def _start_glide(self) -> None:
+        if self._glider is None:
+            self._glider = threading.Thread(target=self._glide, name="airmouse-glide", daemon=True)
+            self._glider.start()
+        self._wake.set()
+
+    def _glide(self) -> None:
+        last = time.perf_counter()
+        while True:
+            if not self._wake.is_set():
+                self._wake.wait()
+                last = time.perf_counter() - 1.0 / GLIDE_HZ
+            time.sleep(1.0 / GLIDE_HZ)
+            now = time.perf_counter()
+            with self._lock:
+                self._glide_step(now - last)
+            last = now
+
+    def _glide_step(self, dt: float) -> None:
+        share = 1.0 - math.exp(-dt / GLIDE_S)
+        (x, y), (gx, gy) = self._shown, self._pos
+        moving = (x, y) != (gx, gy)
+        if moving:
+            near = math.hypot(gx - x, gy - y) < 0.5
+            self._show((gx, gy) if near else (x + (gx - x) * share, y + (gy - y) * share))
+        step = [0, 0]
+        for i, left in enumerate(self._scroll_left):
+            step[i] = int(left) if abs(left) <= 2 else int(round(left * share)) or int(math.copysign(1, left))
+            self._scroll_left[i] -= step[i]
+        if any(step):
+            self._post_scroll(*step)
+        if not moving and not any(step):
+            self._wake.clear()
+
+    def _show(self, point: tuple[float, float]) -> None:
+        x, y = self._shown = point
         if self._held:
             btn = next(iter(self._held))
             _, _, drag_type, mask = _BUTTON[btn]
@@ -82,19 +145,25 @@ class Cursor:
     # ---- buttons ---------------------------------------------------------
     def press(self, button: str = LEFT, click_count: int = 1) -> None:
         down, _, _, mask = _BUTTON[button]
-        x, y = self._pos
-        self._held.add(button)
-        self._record(RecordedEvent("press", x, y, button, click_count))
-        if not self.dry_run:
-            self._post(down, x, y, mask, click_count)
+        with self._lock:
+            x, y = self._pos
+            if not self.dry_run and self._shown != self._pos:
+                self._show(self._pos)       # arrive first, then click
+            self._held.add(button)
+            self._record(RecordedEvent("press", x, y, button, click_count))
+            if not self.dry_run:
+                self._post(down, x, y, mask, click_count)
 
     def release(self, button: str = LEFT, click_count: int = 1) -> None:
         _, up, _, mask = _BUTTON[button]
-        x, y = self._pos
-        self._held.discard(button)
-        self._record(RecordedEvent("release", x, y, button, click_count))
-        if not self.dry_run:
-            self._post(up, x, y, mask, click_count)
+        with self._lock:
+            x, y = self._pos
+            if not self.dry_run and self._shown != self._pos:
+                self._show(self._pos)
+            self._held.discard(button)
+            self._record(RecordedEvent("release", x, y, button, click_count))
+            if not self.dry_run:
+                self._post(up, x, y, mask, click_count)
 
     def click(self, button: str = LEFT, count: int = 1, *, first_count: int = 1) -> None:
         for i in range(first_count, count + 1):
@@ -118,6 +187,9 @@ class Cursor:
             self.release(button)
 
     def release_all(self) -> None:
+        with self._lock:
+            self._scroll_left = [0.0, 0.0]
+            self._pos = self._shown         # stop where the pointer is drawn
         for b in list(self._held):
             self.release(b)
 
@@ -129,6 +201,14 @@ class Cursor:
         self._record(RecordedEvent("scroll", *self._pos, dx=idx, dy=idy))
         if self.dry_run:
             return
+        with self._lock:
+            for i, d in enumerate((idx, idy)):
+                if d * self._scroll_left[i] < 0:
+                    self._scroll_left[i] = 0.0      # turning round takes effect at once
+                self._scroll_left[i] += d
+        self._start_glide()
+
+    def _post_scroll(self, idx: int, idy: int) -> None:
         ev = Quartz.CGEventCreateScrollWheelEvent(
             None, Quartz.kCGScrollEventUnitPixel, 2, idy, idx
         )

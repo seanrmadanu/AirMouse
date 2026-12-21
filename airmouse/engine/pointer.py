@@ -16,6 +16,8 @@ from ..vision.filters import OneEuroFilter, StickyDeadzone
 
 #: How much cursor history to keep for rewinding a click, in seconds.
 HISTORY_S = 1.2
+#: A one-frame jump of the aim longer than this, in palm lengths, is a misread.
+SPIKE_PALMS = 0.8
 
 
 class PointerController:
@@ -47,6 +49,10 @@ class PointerController:
         self._virtual: np.ndarray | None = None   # unclamped-by-deadzone cursor aim
         self._hand_prev: np.ndarray | None = None
         self._speed = 0.0
+        self._raw_prev: np.ndarray | None = None
+        self._spiked = False
+        self._aim_prev: np.ndarray | None = None
+        self._aim_v = np.zeros(2)
         self._committed: np.ndarray | None = None
         self.scroll_sent = False
         self._scroll_ref: np.ndarray | None = None
@@ -88,6 +94,7 @@ class PointerController:
         self.deadzone.reset()
         self._scroll_ref = None
         self._hand_prev = None
+        self._raw_prev = None
         self._was_frozen = True
         self._history.clear()
         self.tracking = False
@@ -137,6 +144,7 @@ class PointerController:
         s = self.settings
         span = max(s.full_speed - s.fine_speed, 1e-6)
         fast = float(np.clip((self._speed - s.fine_speed) / span, 0.0, 1.0))
+        fast = fast * fast * (3.0 - 2.0 * fast)     # ease in and out, no sudden change of speed
         fine = float(np.clip(s.fine_gain, 0.05, 1.0))
         gain = fine + (1.0 - fine) * fast
         if precision:
@@ -163,7 +171,7 @@ class PointerController:
         # Two-finger scrolling follows whole-hand travel as the fingers extend.
         anchor = feat.palm_center[:2] if scroll else self._anchor(feat)
         mapped = self.mapper.to_screen(anchor[0], anchor[1], clip=False)
-        smooth = self.filter(mapped, t)
+        smooth = self.filter(self._despike(mapped, feat), t)
 
         if scroll:
             self.snap.clear()
@@ -201,7 +209,7 @@ class PointerController:
         if snapping:
             # The aim stays independent of the displayed snap so the user's
             # hand can steer out of the attraction area.
-            snap = self.snap.select((float(pos[0]), float(pos[1])))
+            snap = self.snap.select((float(pos[0]), float(pos[1])), self._heading(virtual, dt))
             if snap is not None:
                 pos = self.mapper.clamp(np.asarray(snap.center))
         else:
@@ -209,12 +217,37 @@ class PointerController:
         self._commit(pos, t)
         self.tracking = True
 
+    def _despike(self, mapped: np.ndarray, feat: HandFeatures) -> np.ndarray:
+        """Ignore a tracking jump until a second frame confirms it.
+
+        No finger crosses most of a palm length and back in one frame; a
+        misread frame does. A real flick is believed one frame later.
+        """
+        rx0, _, rx1, _ = self.mapper.region
+        palm = feat.scale / max(rx1 - rx0, 1e-6) * self.mapper.size[0]
+        last, self._raw_prev = self._raw_prev, mapped
+        if last is None or self._spiked or self.settings.anchor != "finger":
+            self._spiked = False
+            return mapped
+        if float(np.linalg.norm(mapped - last)) > SPIKE_PALMS * palm:
+            self._spiked = True
+            self._raw_prev = last
+            return last
+        return mapped
+
+    def _heading(self, virtual: np.ndarray, dt: float) -> tuple[float, float]:
+        """Smoothed aim velocity, for guessing which control it is going to."""
+        if self._aim_prev is not None:
+            self._aim_v = 0.6 * self._aim_v + 0.4 * (virtual - self._aim_prev) / max(dt, 1e-3)
+        self._aim_prev = virtual.copy()
+        return float(self._aim_v[0]), float(self._aim_v[1])
+
     def _commit(self, pos: np.ndarray, t: float) -> None:
         self._committed = pos
         self._history.append((t, pos.copy(), self.snap.selected))
         while self._history and t - self._history[0][0] > HISTORY_S:
             self._history.popleft()
-        self.cursor.move_to(float(pos[0]), float(pos[1]))
+        self.cursor.glide_to(float(pos[0]), float(pos[1]))
 
     def _reanchor(self, smooth: np.ndarray) -> None:
         if self._recenter_next:
@@ -228,6 +261,8 @@ class PointerController:
         self.deadzone.reset(self._virtual)
         self._hand_prev = smooth
         self._speed = 0.0
+        self._aim_prev = None
+        self._aim_v = np.zeros(2)
         self._was_frozen = False
 
     def _hold(self, smooth: np.ndarray) -> None:
