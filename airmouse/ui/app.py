@@ -1,6 +1,7 @@
 """The AirMouse window: navigation, runtime wiring, and the UI refresh loop."""
 from __future__ import annotations
 
+import signal
 import tkinter as tk
 
 from .. import config
@@ -49,6 +50,10 @@ class AirMouseApp(tk.Tk):
             for event in ("<Button-4>", "<Button-5>"):
                 self.bind(event, ScrollFrame.handle_wheel, add="+")
         self.protocol("WM_DELETE_WINDOW", self.quit_app)
+        # Cmd+Q ends the process without this, with the camera still running:
+        # macOS then reports a crash and nothing gets saved.
+        self._quitting = False
+        self.createcommand("::tk::mac::Quit", self.quit_app)
         self.bind_all("<Escape>", lambda _e: self.set_control(False))
 
         self.after(120, self._start_runtime)
@@ -229,6 +234,9 @@ class AirMouseApp(tk.Tk):
 
     # ---- shutdown --------------------------------------------------------
     def quit_app(self) -> None:
+        if self._quitting:
+            return
+        self._quitting = True
         try:
             self.runtime.set_control(False)
             self.runtime.stop()
@@ -241,5 +249,7 @@ class AirMouseApp(tk.Tk):
 
 def main(dry_run: bool = False) -> int:
     app = AirMouseApp(dry_run=dry_run)
+    # The launcher asks an older copy to quit this way before starting a new one.
+    signal.signal(signal.SIGTERM, lambda *_: app.after(0, app.quit_app))
     app.mainloop()
     return 0
