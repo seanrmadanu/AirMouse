@@ -822,7 +822,7 @@ def test_swipe() -> None:
     before = cur.position
     for x in np.linspace(0.7, 0.3, 8):
         hold("open_palm", x)
-    hold("open_palm", 0.3, 10)
+    hold("open_palm", 0.3, 65)
     keys = [e.detail for e in kb.events]
     check("an open hand swept right to left goes to the next desktop", keys == ["ctrl+right"], str(keys))
     check("the cursor stays put during a swipe", cur.position == before)
@@ -836,6 +836,58 @@ def test_swipe() -> None:
         hold("open_palm", x)
     check("the return stroke right after a swipe does not swipe back", not kb.events,
           str([e.detail for e in kb.events]))
+
+    def waves(first, last, pause, count=4):
+        """The same swipe again and again, bringing the open hand back each time."""
+        nonlocal t
+        t += 5
+        kb.events.clear()
+        hold("open_palm", first, 10)
+        for _ in range(count):
+            for x in np.linspace(first, last, 7):
+                hold("open_palm", x)
+            hold("open_palm", last, pause)
+            for x in np.linspace(last, first, 7):
+                hold("open_palm", x)
+            hold("open_palm", first, pause)
+        return [e.detail for e in kb.events]
+
+    for pause, words in ((0, "without pausing"), (8, "pausing at each end"), (25, "looking at each desktop")):
+        keys = waves(0.7, 0.3, pause)
+        check(f"four swipes left, {words}, never swipe back", keys == ["ctrl+right"] * 4, str(keys))
+        keys = waves(0.3, 0.7, pause)
+        check(f"four swipes right, {words}, never swipe back", keys == ["ctrl+left"] * 4, str(keys))
+
+    # Tracking often drops out mid-wave; the return stroke still must not count.
+    t += 5
+    kb.events.clear()
+    hold("open_palm", 0.7, 10)
+    for x in np.linspace(0.7, 0.3, 7):
+        hold("open_palm", x)
+    hold("fist", 0.3, 10)
+    for _ in range(10):
+        t += 1 / 30
+        eng.process(None, t)
+    for x in np.linspace(0.3, 0.7, 7):
+        hold("open_palm", x)
+    keys = [e.detail for e in kb.events]
+    check("losing the hand between strokes does not let the return swipe back",
+          keys == ["ctrl+right"], str(keys))
+
+    # Bring the hand back, rest, then wave the other way on purpose.
+    t += 5
+    kb.events.clear()
+    hold("open_palm", 0.5, 10)
+    for x in list(np.linspace(0.5, 0.2, 6)) + list(np.linspace(0.2, 0.5, 6)):
+        hold("open_palm", x)
+    hold("open_palm", 0.5, 10)
+    for x in np.linspace(0.5, 0.85, 6):
+        hold("open_palm", x)
+    keys = [e.detail for e in kb.events]
+    check("a wave the other way after the hand is back still works",
+          keys == ["ctrl+right", "ctrl+left"], str(keys))
+
+    t += 5
     kb.events.clear()
     hold("point", 0.7, 10)
     for x in np.linspace(0.7, 0.3, 8):
