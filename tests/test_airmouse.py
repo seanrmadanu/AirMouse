@@ -304,14 +304,14 @@ def test_pointer() -> None:
     cur.location = lambda: (w / 2, 400.0)
     for _ in range(10):
         step(0.50, 0.45)
-    for x in np.linspace(0.50, 0.95, 8):           # a quick sweep past the region edge
+    for x in np.linspace(0.50, 1.10, 8):           # a quick sweep past the region edge
         step(x, 0.45)
     for _ in range(10):
-        step(0.95, 0.45)
+        step(1.10, 0.45)
     right = [e for e in cur.events if e.kind == "move"][-1].x
     check("a quick sweep reaches the screen edge", right >= mapper.bounds[2] - 2, f"x={right:.0f}")
 
-    for x in np.linspace(0.95, 0.50, 60):           # slow return builds drift
+    for x in np.linspace(1.10, 0.50, 60):           # slow return builds drift
         step(x, 0.45)
     for x in np.linspace(0.50, 0.30, 6):            # a fast move removes it
         step(x, 0.45)
@@ -319,7 +319,8 @@ def test_pointer() -> None:
         step(x, 0.45)
     for _ in range(10):
         step(0.50, 0.45)
-    home = mapper.to_screen(*F.anchor_point(F.extract(S.pose("point", center=(0.5, 0.45)), "Right")))[0]
+    home = mapper.to_screen(*F.anchor_point(F.extract(S.pose("point", center=(0.5, 0.45)), "Right"),
+                                            st.pointer.anchor))[0]
     back = [e for e in cur.events if e.kind == "move"][-1].x
     check("fast movement pulls the cursor back under the hand",
           abs(back - home) < 0.08 * w, f"{back - home:+.0f} pt")
@@ -449,7 +450,7 @@ def test_click_reliability() -> None:
     g = old.gestures
     check("upgrading drops a firm-pinch calibration that blocked clicks",
           (g.pinch_on, g.pinch_off, g.pinch_zero) == (0.35, 0.44, 0.0)
-          and old.pointer.anchor == "index", f"{g.pinch_on}/{g.pinch_off}")
+          and old.pointer.anchor == "finger", f"{g.pinch_on}/{g.pinch_off}")
 
     detector = PinchDetector(on_below=g.pinch_on, off_above=g.pinch_off)
     samples = (0.52, 0.40, 0.31, 0.33, 0.29, 0.38, 0.48)
@@ -534,6 +535,19 @@ def test_click_reliability() -> None:
           clicks == [("click", "left")], str(clicks))
 
 
+def test_partial_release() -> None:
+    section("Partial pinch release")
+
+    def taps(gaps):
+        det = PinchDetector("pinch", 0.35, 0.44)
+        return sum(e.name == "pinch:tap" for i, g in enumerate(gaps) for e in det.update(g, i / 30))
+
+    check("two clicks count when the fingers only part a little",
+          taps([.6, .3, .25, .25, .38, .39, .39, .39, .28, .25, .25, .6]) == 2)
+    check("one noisy frame inside a pinch is not a second click",
+          taps([.6, .3, .25, .25, .40, .25, .26, .39, .25, .6]) == 1)
+
+
 def test_swipe() -> None:
     section("Open-hand swipe")
     st = Settings()
@@ -576,6 +590,38 @@ def test_swipe() -> None:
     for x in np.linspace(0.7, 0.3, 8):
         hold("three", x)
     check("three fingers no longer swipe", not kb.events)
+
+    # A real wave pivots at the wrist: the fingertips cross, the palm stays.
+    kb.events.clear()
+    hold("open_palm", 0.5, 12)
+    palm = S.pose("open_palm", center=(0.5, 0.5))
+    base = F.extract(palm, "Right")
+    for turn in np.linspace(-0.55, 0.55, 6):
+        t += 1 / 30
+        f = F.extract(palm, "Right")
+        f.raw = base.raw.copy()
+        f.raw[[8, 12, 16, 20], 0] -= turn * f.scale * 1.6
+        eng.process(f, t)
+    check("a wrist wave with a still palm swipes", [e.detail for e in kb.events] == ["ctrl+right"],
+          str([e.detail for e in kb.events]))
+
+    # Relaxed fingers while pointing must not count as an open hand.
+    for c in (0.25, 0.35, 0.45):
+        f = F.extract(S.pose("point", center=(0.5, 0.5)), "Right")
+        f.curls = np.array([0.4, 0.06, c, c, c])
+        check(f"pointing with relaxed fingers ({c}) keeps the cursor live", not eng._open_hand(f))
+
+    # Aiming by tilting the finger alone, palm still.
+    f = F.extract(S.pose("point", center=(0.5, 0.5)), "Right")
+    left, right = f.raw.copy(), f.raw.copy()
+    left[8, 0] = left[5, 0] - 0.5 * f.scale
+    right[8, 0] = right[5, 0] + 0.5 * f.scale
+    ends = []
+    for raw in (left, right):
+        f.raw = raw
+        ends.append(F.anchor_point(f, "finger")[0])
+    check("tilting the finger moves the aim 2.5x as far as the fingertip",
+          abs((ends[1] - ends[0]) / f.scale - 2.5) < 0.05)
 
     d = Path(tempfile.mkdtemp())
     old = BindingStore(path=d / "b.json")
@@ -796,7 +842,7 @@ def test_engine() -> None:
 def main() -> int:
     print("AirMouse test suite (no camera, nothing real is touched)")
     for fn in (test_features, test_poses, test_library, test_filters, test_gestures,
-               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_swipe, test_window_grab, test_actions, test_engine):
+               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_partial_release, test_swipe, test_window_grab, test_actions, test_engine):
         fn()
     print("\n" + "=" * 62)
     print(f"{len(PASS)} passed, {len(FAIL)} failed")

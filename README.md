@@ -33,7 +33,7 @@ Run `./airmouse.command doctor` for the same check in the terminal.
 
 ## The default gestures
 
-Your index fingertip steers the cursor. While thumb and index are closing, the
+Your index finger aims the cursor: tilting it is enough, the palm can stay still. While thumb and index are closing, the
 cursor holds still, so a click doesn't drag it onto a neighboring button. The hand
 maps onto the screen absolutely: slow movements are scaled down for fine aiming,
 and a quick sweep always reaches the screen edges. When the cursor comes within
@@ -122,7 +122,7 @@ screen stays in reach.
 *Active area* is the part of the camera frame mapped to your whole screen. It is
 deliberately smaller than the full frame so you never have to reach out of view.
 **Calibrate reach** fits it to your own comfortable reach in five points. Run it
-once after upgrading, since it now follows the knuckle instead of the fingertip.
+once after upgrading, since it now follows where your index finger aims.
 Widen the area if the cursor feels twitchy. Narrow it if you are stretching to
 reach the screen edges.
 

@@ -53,21 +53,26 @@ class PoseStabilizer:
 
 
 class SwipeDetector:
-    """A quick sideways sweep of the hand while holding one pose.
+    """A quick sideways wave of an open hand.
 
-    Fires ``swipe:left`` or ``swipe:right`` once per sweep, like a trackpad
-    swipe between desktops. Direction is as the user sees it in the mirrored preview.
+    Fires ``swipe:left`` or ``swipe:right`` once per wave, like a trackpad
+    swipe between desktops. Feed it the fingertips, not the palm: a natural
+    wave pivots at the wrist and barely moves the palm. Direction is as the
+    user sees it in the mirrored preview.
     """
 
-    def __init__(self, distance: float = 1.6, window_s: float = 0.40, cooldown_s: float = 0.30):
+    #: Mid-wave the hand blurs and briefly stops looking open.
+    GRACE_S = 0.15
+
+    def __init__(self, distance: float = 1.3, window_s: float = 0.40, cooldown_s: float = 0.30):
         self.distance = distance        # palm lengths of sideways travel
         self.window_s = window_s
         self.cooldown_s = cooldown_s
-        self._track: list[tuple[float, float, float]] = []   # (t, x, y) in palm lengths
+        self._track: list[tuple[float, float, float, float]] = []   # (t, x, y, palm length)
         self._last_fire = -10.0
-        # After a swipe the hand has to come back. That return stroke must not
-        # count as a swipe the other way, so the next swipe waits until the hand
-        # pauses or leaves the pose - the air version of lifting your fingers.
+        self._active_at = -10.0
+        # The hand's return stroke must not count as a swipe the other way, so
+        # the next swipe waits until the hand pauses or closes.
         self._armed = True
         self._still_since: float | None = None
 
@@ -77,27 +82,33 @@ class SwipeDetector:
         self._still_since = None
 
     def update(self, active: bool, x: float, y: float, scale: float, t: float) -> list[GestureEvent]:
-        if not active:
+        if active:
+            self._active_at = t
+        elif t - self._active_at > self.GRACE_S:
             self.reset()
             return []
-        s = max(scale, 1e-6)
-        self._track.append((t, x / s, y / s))
-        while self._track and t - self._track[0][0] > self.window_s:
+        if self._track and t - self._track[-1][0] > self.GRACE_S:
+            self._track.clear()     # tracking dropped out; not one movement
+        self._track.append((t, x, y, max(scale, 1e-6)))
+        while t - self._track[0][0] > self.window_s:
             self._track.pop(0)
-        if len(self._track) >= 2:
-            (ta, xa, ya), (tb, xb, yb) = self._track[-2], self._track[-1]
-            speed = float(np.hypot(xb - xa, yb - ya)) / max(tb - ta, 1e-3)
-            if speed < 1.5:
-                self._still_since = t if self._still_since is None else self._still_since
-                if t - self._still_since >= 0.15:
-                    self._armed = True
-            else:
-                self._still_since = None
-        if not self._armed or t - self._last_fire < self.cooldown_s or len(self._track) < 3:
+        if len(self._track) < 2:
             return []
-        t0, x0, y0 = self._track[0]
-        dx, dy = self._track[-1][1] - x0, self._track[-1][2] - y0
-        if abs(dx) >= self.distance and abs(dx) > 2.0 * abs(dy):
+        # One palm length for the whole wave: it foreshortens as the hand turns.
+        palm = float(np.median([p[3] for p in self._track]))
+        (ta, xa, ya, _), (tb, xb, yb, _) = self._track[-2:]
+        if float(np.hypot(xb - xa, yb - ya)) / palm / max(tb - ta, 1e-3) < 1.5:
+            self._still_since = t if self._still_since is None else self._still_since
+            if t - self._still_since >= 0.15:
+                self._armed = True
+        else:
+            self._still_since = None
+        if not active or not self._armed or t - self._last_fire < self.cooldown_s:
+            return []
+        # From the furthest point, so a pause or wind-up does not hide the wave.
+        start = max(self._track, key=lambda p: abs(x - p[1]))
+        dx, dy = (x - start[1]) / palm, (y - start[2]) / palm
+        if abs(dx) >= self.distance and abs(dx) > 1.5 * abs(dy):
             self._last_fire = t
             self._armed = False
             self._still_since = None
@@ -122,6 +133,10 @@ class PinchDetector:
     Over a snapped button, dragging requires sustained hand movement.
     """
 
+    REOPEN = 0.09       # palm lengths of opening that release a tap early
+    RECLOSE = 0.06      # and of closing needed to pinch again after that
+    PART_S = 0.06       # it must last this long; one noisy frame is not a release
+
     def __init__(
         self,
         name: str = "pinch",
@@ -143,6 +158,9 @@ class PinchDetector:
         self._last_tap = -10.0
         self._tap_streak = 0
         self._drag_since: float | None = None
+        self._part_since: float | None = None
+        self._low = 0.0          # tightest gap since this pinch closed
+        self._high: float | None = None   # widest gap since an early release
         self.last_duration = 0.0
         self.last_movement = 0.0
 
@@ -153,6 +171,7 @@ class PinchDetector:
     def reset(self) -> None:
         self.closed = self.holding = False
         self._tap_streak = 0
+        self._high = None
 
     def cancel(self, t: float) -> list[GestureEvent]:
         events = [GestureEvent(f"{self.name}:hold", "exit", t)] if self.holding else []
@@ -168,12 +187,32 @@ class PinchDetector:
         close_at = self.on_below
         if snapped:
             close_at += max(0.0, min(0.02, self.off_above - close_at - 0.05))
-        if not self.closed and eligible and distance < close_at:
+        if self.closed:
+            self._low = min(self._low, distance)
+        elif self._high is not None:
+            self._high = max(self._high, distance)
+            if distance > self.off_above:
+                self._high = None
+        # Fingers often part only a little between clicks. A clear reopening
+        # from the tightest point counts even below off_above; closing again
+        # then takes an equally clear squeeze, so jitter cannot double-click.
+        opening = (self.closed and not self.holding and distance > self.on_below
+                   and distance - self._low >= self.REOPEN)
+        if not opening:
+            self._part_since = None
+        elif self._part_since is None:
+            self._part_since = t
+        parted = opening and t - self._part_since >= self.PART_S
+        squeezed = self._high is None or self._high - distance >= self.RECLOSE
+        if not self.closed and eligible and distance < close_at and squeezed:
             self.closed = True
+            self._low = distance
+            self._high = None
             self._closed_at = t
             self._drag_since = None
-        elif self.closed and distance > self.off_above:
+        elif self.closed and (distance > self.off_above or parted):
             self.closed = False
+            self._high = None if distance > self.off_above else distance
             duration = t - self._closed_at
             self.last_duration = duration
             self.last_movement = movement

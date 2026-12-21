@@ -73,7 +73,7 @@ class ReachDialog(tk.Frame):
         c.create_text(w/2, h*.70, text=f"Reach {len(self.points)+1} of 5",
                       fill=theme.TEXT, font=theme.font(19, "bold"))
         c.create_text(w/2, h*.77, width=w*.8, justify="center", fill=theme.TEXT,
-                      text="The green ring follows your index knuckle, the point that steers the cursor. "
+                      text="The green ring follows where your index finger aims, which steers the cursor. "
                            "Reach comfortably toward the purple dot.\n"
                            "The ring can fall short of the dot. Hold still, then click the dot or press Space.")
         c.create_text(w/2, h*.84, text=self.message, fill=theme.WARN, width=w*.8)

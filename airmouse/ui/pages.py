@@ -874,7 +874,7 @@ class HelpPage(Page):
         hb = tk.Frame(howto, bg=theme.PANEL)
         hb.pack(fill="x", padx=16, pady=14)
         for title, text in [
-            ("Move", "Point with your index fingertip. Slow movements are scaled down for "
+            ("Move", "Aim with your index finger: tilt it and your palm can stay still. Slow movements are scaled down for "
                      "fine aiming; a quick sweep reaches any edge. Near a button, the cursor "
                      "snaps onto it, and holds still while you pinch."),
             ("Click", "Touch your thumb and index finger together. The click lands where the "

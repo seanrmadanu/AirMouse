@@ -32,10 +32,12 @@ MODEL_URL = (
 #: installs. A saved config overrides code defaults key by key, so without this
 #: a tuning fix is silently cancelled by whatever the user already has on disk -
 #: the fix ships, and nothing changes for exactly the people who needed it.
-SETTINGS_VERSION = 7
+SETTINGS_VERSION = 8
 
 #: Per-version keys to drop when upgrading, so the new default takes effect.
 STALE_ON_UPGRADE: dict[int, dict[str, tuple[str, ...]]] = {
+    # Aim with the index finger's tilt, so the palm can stay still.
+    8: {"pointer": ("anchor", "region")},
     # Back to fingertip pointing (Sean wants to point precisely), with a hold
     # while a pinch approaches instead of the knuckle; faster fine aim so
     # hopping between buttons takes less travel; pointed scrolling.
@@ -117,10 +119,11 @@ class PointerSettings:
     # Fitted by Settings -> Calibrate reach; this default suits a hand about an
     # arm's length from a laptop camera.
     region: list = field(default_factory=lambda: [0.22, 0.18, 0.78, 0.72])
-    # "index" (fingertip) | "knuckle" (index knuckle) | "palm". The fingertip
+    # "finger" (fingertip plus amplified tilt, palm can stay still) | "index"
+    # (fingertip only) | "knuckle" (index knuckle) | "palm". The fingertip
     # moves as the finger bends to pinch, so the cursor holds still while a
     # pinch is closing and a click rewinds to before it started.
-    anchor: str = "index"
+    anchor: str = "finger"
     # One Euro filter: lower mincutoff = smoother at rest, higher beta = snappier on fast moves.
     # One Euro filter, applied in screen pixels (tuned by sweep, see docs).
     smoothing_mincutoff: float = 1.0

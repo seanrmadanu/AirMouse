@@ -25,9 +25,10 @@ from .sequences import SequenceMatcher, SequenceRecorder
 PINCH_CHANNELS = {"pinch": 1, "pinch2": 2, "pinch3": 3}
 #: Pinches that click: the cursor holds still while one of them is closed.
 CLICK_CHANNELS = ("pinch", "pinch2")
-#: Poses that swipe between desktops: a whole open hand waved sideways. Four is
-#: accepted because a thumb held against the palm reads as four fingers.
-SWIPE_POSES = {"open_palm", "four"}
+#: A finger straighter than this is deliberately open. Recorded waves measured
+#: 0.05-0.17; the relaxed fingers of a pointing hand 0.2-0.45. The looser pose
+#: rules call both "open palm", which must not stop the cursor.
+OPEN_HAND_CURL = 0.20
 #: A window grip needs both pinches to close within this long of each other,
 #: so a relaxed middle finger drifting toward the thumb cannot cancel a click.
 WINDOW_GRIP_WINDOW_S = 0.25
@@ -60,6 +61,7 @@ class EngineStatus:
     features: HandFeatures | None = None
     pinch_pending: bool = False
     window_pending: bool = False
+    open_hand: bool = False
     snap_target: SnapTarget | None = None
     note: str = ""
 
@@ -74,6 +76,8 @@ class EngineStatus:
                             ("freeze", "Cursor parked"), ("precision", "Precision pointing")):
             if mode in self.modes:
                 return label
+        if self.open_hand:
+            return "Open hand: wave to switch"
         if self.window_pending:
             return "Window grip held"
         return "Pinch held" if self.pinch_pending else "Pointing"
@@ -253,11 +257,10 @@ class Engine:
                     # fingers started closing.
                     self.pointer.rewind(t)
 
-            # An open hand swept sideways switches desktops, like the trackpad.
-            # The raw pose counts too, so the sweep is not lost to stabilizing.
+            # An open hand waved sideways switches desktops, like the trackpad.
+            tips = feat.raw[[8, 12, 16, 20], :2].mean(axis=0)
             events += self.swipe.update(
-                self._swipe_pose(match.name),
-                anchor[0] * 4 / 3, anchor[1], hand, t)
+                self._open_hand(feat), float(tips[0]) * 4 / 3, float(tips[1]), hand, t)
 
             for ev in events:
                 if ev.kind == "enter" and ev.name.startswith("pose:"):
@@ -284,7 +287,7 @@ class Engine:
             self.pointer.update(
                 feat, t, dt,
                 freeze=not dragging and ("freeze" in modes or self._window_grip is not None
-                                         or closing or self._swipe_pose(match.name)
+                                         or closing or self._open_hand(feat)
                                          or any(self.pinches[c].closed for c in CLICK_CHANNELS)),
                 scroll="scroll" in modes,
                 precision="precision" in modes,
@@ -306,6 +309,7 @@ class Engine:
             pinch_display_distance=self.settings.gestures.display_pinch_distance(pinch_distance),
             pinch_pending=self.pinches["pinch"].closed,
             window_pending=self._window_grip is not None,
+            open_hand=self._open_hand(feat),
             snap_target=self.pointer.snap.selected,
             recent=tuple(self.recent_actions[-6:]),
             sequence_progress=tuple(self.sequences.recent[-4:]),
@@ -315,8 +319,9 @@ class Engine:
         )
         return self.status
 
-    def _swipe_pose(self, raw: str) -> bool:
-        return bool({raw, self.stabilizer.stable} & SWIPE_POSES)
+    @staticmethod
+    def _open_hand(feat: HandFeatures) -> bool:
+        return bool(feat.curls[1:].max() < OPEN_HAND_CURL)
 
     def _pinch_closing(self, feat: HandFeatures, dt: float) -> bool:
         """True while thumb and index are visibly moving together.
@@ -331,7 +336,7 @@ class Engine:
         else:
             inst = (gap - self._gap_prev) / max(dt, 1e-3)
             self._gap_speed = 0.5 * self._gap_speed + 0.5 * inst
-        if self.settings.pointer.anchor != "index" or self.pinches["pinch"].closed:
+        if self.settings.pointer.anchor not in ("index", "finger") or self.pinches["pinch"].closed:
             return False
         g = self.settings.gestures
         return gap < g.pinch_off + 0.14 and self._gap_speed < -0.9
