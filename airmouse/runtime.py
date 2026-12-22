@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from .config import HABITS_PATH, Settings
+from .config import HABITS_PATH, HOME, Settings
 from .control.cursor import Cursor
 from .control.keyboard import Keyboard
 from .control.screen import ScreenMapper
@@ -22,6 +22,18 @@ from .vision.primary import PrimaryHand
 
 
 PREVIEW_WIDTH = 640
+
+
+def _swipe_log(line: str) -> None:
+    """Stroke speeds only, kept small, to tune swipes from real use."""
+    path = HOME / "swipes.log"
+    try:
+        if path.exists() and path.stat().st_size > 200_000:
+            path.unlink()
+        with open(path, "a") as f:
+            f.write(f"{time.strftime('%H:%M:%S')} {line}\n")
+    except OSError:
+        pass
 
 
 @dataclass
@@ -57,6 +69,7 @@ class Runtime:
             self.engine.pointer.snap.desktop = desktop
             self.engine.pointer.snap.habits = ClickHabits(HABITS_PATH)
             self.engine.window_title_bar = desktop.title_bar
+            self.engine.swipe.log = _swipe_log
 
         self.primary = PrimaryHand(settings.camera.primary_hand)
         self.camera: Camera | None = None

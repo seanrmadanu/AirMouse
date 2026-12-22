@@ -109,7 +109,9 @@ class SwipeDetector:
         self._back_peak = 0.0           # speed of the stroke back
         self._speeds: list[float] = []  # peak speeds of recent swipes
         #: How fast this user's return strokes are, relative to their swipes.
-        self._return_ratio = 0.80
+        self._return_ratio = 0.85
+        #: Called with one line per finished stroke, for tuning from real use.
+        self.log = None
 
     def _clear(self) -> None:
         self._track.clear()
@@ -117,6 +119,10 @@ class SwipeDetector:
         self._end_stroke(0)
 
     def _end_stroke(self, new_dir: int) -> None:
+        if self.log is not None and self._dir and self._peak > 3.0:
+            self.log(f"{'left' if self._dir < 0 else 'right':5} speed {self._peak:5.1f} "
+                     f"{'SWIPE' if self._fired else '-':5} usual {np.median(self._speeds or [0]):5.1f} "
+                     f"return {self._return_ratio:.2f} back {int(self._returned)} settled {int(self._settled)}")
         if self._fired:
             self._speeds = (self._speeds + [self._peak])[-5:]
         self._dir, self._peak, self._fired = new_dir, 0.0, False

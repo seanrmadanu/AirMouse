@@ -832,7 +832,7 @@ def test_swipe() -> None:
     check("sweeping back goes to the previous desktop",
           [e.detail for e in kb.events] == ["ctrl+left"], str([e.detail for e in kb.events]))
     kb.events.clear()
-    for x in np.linspace(0.7, 0.35, 8):             # the hand drifts back, no pause
+    for x in np.linspace(0.7, 0.35, 11):            # the hand drifts back, no pause
         hold("open_palm", x)
     check("the return stroke right after a swipe does not swipe back", not kb.events,
           str([e.detail for e in kb.events]))
@@ -847,7 +847,7 @@ def test_swipe() -> None:
             for x in np.linspace(first, last, 7):
                 hold("open_palm", x)
             hold("open_palm", last, pause)
-            for x in np.linspace(last, first, 7):
+            for x in np.linspace(last, first, 10):      # people come back slower
                 hold("open_palm", x)
             hold("open_palm", first, pause)
         return [e.detail for e in kb.events]
@@ -868,7 +868,7 @@ def test_swipe() -> None:
     for _ in range(10):
         t += 1 / 30
         eng.process(None, t)
-    for x in np.linspace(0.3, 0.7, 7):
+    for x in np.linspace(0.3, 0.7, 10):
         hold("open_palm", x)
     keys = [e.detail for e in kb.events]
     check("losing the hand between strokes does not let the return swipe back",
@@ -878,7 +878,7 @@ def test_swipe() -> None:
     t += 5
     kb.events.clear()
     hold("open_palm", 0.5, 10)
-    for x in list(np.linspace(0.5, 0.2, 6)) + list(np.linspace(0.2, 0.5, 6)):
+    for x in list(np.linspace(0.5, 0.2, 6)) + list(np.linspace(0.2, 0.5, 9)):
         hold("open_palm", x)
     hold("open_palm", 0.5, 10)
     for x in np.linspace(0.5, 0.85, 6):
@@ -886,6 +886,32 @@ def test_swipe() -> None:
     keys = [e.detail for e in kb.events]
     check("a wave the other way after the hand is back still works",
           keys == ["ctrl+right", "ctrl+left"], str(keys))
+
+    # Changing direction after a run, with no rest: first moving into place.
+    waves(0.7, 0.3, 4, count=3)
+    kb.events.clear()
+    for x in list(np.linspace(0.7, 0.45, 11)) + list(np.linspace(0.45, 0.85, 7)):
+        hold("open_palm", x)
+    keys = [e.detail for e in kb.events]
+    check("after three swipes, moving over and waving the other way goes the other way",
+          keys == ["ctrl+left"], str(keys))
+    for start, end, sweep, wanted in ((0.7, 0.3, "ctrl+right", "ctrl+left"),
+                                      (0.3, 0.7, "ctrl+left", "ctrl+right")):
+        waves(start, end, 4, count=3)
+        for x in np.linspace(start, end, 7):
+            hold("open_palm", x)
+        kb.events.clear()
+        hold("open_palm", end, 12)                  # stop where the run ended
+        for _ in range(2):
+            for x in np.linspace(end, start, 7):    # wave the other way from there
+                hold("open_palm", x)
+            hold("open_palm", start, 4)
+            for x in np.linspace(start, end, 10):
+                hold("open_palm", x)
+            hold("open_palm", end, 4)
+        keys = [e.detail for e in kb.events]
+        check(f"reversing after a run of {sweep} never goes {sweep} again",
+              sweep not in keys and wanted in keys, str(keys))
 
     t += 5
     kb.events.clear()
@@ -998,6 +1024,34 @@ def test_wave_hold() -> None:
     feed(0.55, is_open)
     parked = cur.position
     for x in np.linspace(0.55, 0.40, 26):           # relaxed pointing, not clearly folded
+        feed(x, (0.4, 0.06, 0.3, 0.3, 0.3))
+    # Between swipes the hand relaxes and the thumb nears the middle finger.
+    for kind, gaps in (("right", (0.6, 0.15)), ("left", (0.15, 0.6))):
+        for _ in range(4):
+            feed(0.45, is_open)
+        cur.events.clear()
+        for gap in (0.5, gaps, gaps, gaps, gaps, gaps, 0.6, 0.6, 0.6):
+            t += 1 / 30
+            f = F.extract(S.pose("open_palm", center=(0.45, 0.5)), "Right")
+            f.curls = np.array((0.2, 0.3, 0.33, 0.28, 0.25))
+            f.pinch[:2] = gap
+            eng.process(f, t)
+        check(f"a hand relaxing between swipes does not {kind}-click",
+              not [e for e in cur.events if e.kind != "move"], str(cur.events))
+    for _ in range(8):
+        feed(0.45)
+    for gap in (0.8, 0.8, 0.8, 0.1, 0.1, 0.1, 0.8, 0.8):
+        t += 1 / 30
+        f = F.extract(S.pose("point", center=(0.45, 0.5)), "Right")
+        f.pinch[:2] = (0.8, gap)
+        f.curls[2] = 0.4
+        eng.process(f, t)
+    check("right click works again straight after pointing",
+          [e.button for e in cur.events if e.kind == "click"] == ["right"], str(cur.events[-4:]))
+    feed(0.55, is_open)
+    feed(0.55, is_open)
+    parked = cur.position
+    for x in np.linspace(0.55, 0.40, 26):
         feed(x, (0.4, 0.06, 0.3, 0.3, 0.3))
     check("a relaxed pointing hand gets the cursor back within a moment",
           np.hypot(*np.subtract(cur.position, parked)) > 20)
