@@ -47,6 +47,13 @@ class OneEuroFilter:
         self._prev = None
         self._t = None
 
+    def shift(self, by: np.ndarray) -> None:
+        """Move the origin of the signal without it counting as movement."""
+        if self._prev is not None:
+            self._prev = self._prev + by
+        if self._x.y is not None:
+            self._x.y = self._x.y + by
+
     def __call__(self, x: np.ndarray, t: float) -> np.ndarray:
         x = np.asarray(x, dtype=np.float64)
         if self._t is None or self._prev is None:

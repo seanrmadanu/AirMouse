@@ -82,6 +82,22 @@ class ScreenMapper:
         x0, y0, x1, y1 = self.bounds
         return np.array([x0 + u * (x1 - x0), y0 + v * (y1 - y0)])
 
+    def resize(self, width: float, height: float, about: np.ndarray) -> None:
+        """Change the region's size; ``about`` keeps mapping to the same screen point."""
+        x0, y0, x1, y1 = self.region
+        u = (about[0] - x0) / max(x1 - x0, 1e-6)
+        v = (about[1] - y0) / max(y1 - y0, 1e-6)
+        left, top = about[0] - u * width, about[1] - v * height
+        self.region = [left, top, left + width, top + height]
+
+    def shift(self, by: np.ndarray) -> np.ndarray:
+        """Slide the region so everything maps ``by`` screen points further on."""
+        x0, y0, x1, y1 = self.region
+        w, h = self.size
+        dx, dy = -by[0] / w * (x1 - x0), -by[1] / h * (y1 - y0)
+        self.region = [x0 + dx, y0 + dy, x1 + dx, y1 + dy]
+        return by
+
     def clamp(self, point: np.ndarray) -> np.ndarray:
         x0, y0, x1, y1 = self.bounds
         return np.array([

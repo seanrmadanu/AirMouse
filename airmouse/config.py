@@ -127,6 +127,12 @@ class PointerSettings:
     # Fitted by Settings -> Calibrate reach; this default suits a hand about an
     # arm's length from a laptop camera.
     region: list = field(default_factory=lambda: [0.22, 0.18, 0.78, 0.72])
+    # The area moves along with the hand and shrinks as the hand gets smaller,
+    # so the same hand movement crosses the screen from any distance. Off: the
+    # region above stays where it is.
+    follow_hand: bool = True
+    # Palm length in the image that the region was fitted for.
+    region_palm: float = 0.20
     # "finger" (fingertip plus amplified tilt, palm can stay still) | "index"
     # (fingertip only) | "knuckle" (index knuckle) | "palm". The fingertip
     # moves as the finger bends to pinch, so the cursor holds still while a

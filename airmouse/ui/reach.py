@@ -38,6 +38,8 @@ class ReachDialog(tk.Frame):
         self.app = app
         self.apply = apply
         self.points = []
+        self.palms = []
+        self.palm = 0.0
         self.recent = deque()
         self.last = app.runtime.snapshot()
         self.job = None
@@ -73,8 +75,8 @@ class ReachDialog(tk.Frame):
         c.create_text(w/2, h*.70, text=f"Reach {len(self.points)+1} of 5",
                       fill=theme.TEXT, font=theme.font(19, "bold"))
         c.create_text(w/2, h*.77, width=w*.8, justify="center", fill=theme.TEXT,
-                      text="The green ring follows where your index finger aims, which steers the cursor. "
-                           "Reach comfortably toward the purple dot.\n"
+                      text="The white ring follows where your index finger aims, which steers the cursor. "
+                           "Reach comfortably toward the white dot.\n"
                            "The ring can fall short of the dot. Hold still, then click the dot or press Space.")
         c.create_text(w/2, h*.84, text=self.message, fill=theme.WARN, width=w*.8)
 
@@ -88,6 +90,7 @@ class ReachDialog(tk.Frame):
                 self.recent.clear()
             else:
                 point = anchor_point(feat, self.app.settings.pointer.anchor)
+                self.palm = float(feat.scale)
                 self.recent.append((now, point, snap.status.handedness))
         while self.recent and now - self.recent[0][0] > .55:
             self.recent.popleft()
@@ -114,6 +117,7 @@ class ReachDialog(tk.Frame):
                 self.message = "Hold one hand steady and try again."
             else:
                 self.points.append(np.median(positions, axis=0))
+                self.palms.append(self.palm)
                 self.recent.clear()
                 self.message = ""
                 if len(self.points) == len(TARGETS):
@@ -121,9 +125,10 @@ class ReachDialog(tk.Frame):
                         region = fit_region(self.points)
                     except ValueError as error:
                         self.points.clear()
+                        self.palms.clear()
                         self.message = f"{error} Try the first dot again."
                     else:
-                        self.apply(region)
+                        self.apply(region, float(np.median(self.palms)))
                         self.close()
                         return
         self.draw()

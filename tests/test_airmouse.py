@@ -1057,6 +1057,93 @@ def test_wave_hold() -> None:
           np.hypot(*np.subtract(cur.position, parked)) > 20)
 
 
+def test_follow_area() -> None:
+    section("Active area that follows the hand")
+
+    def rig(follow=True, at=(640.0, 416.0)):
+        st = Settings()
+        st.pointer.follow_hand = follow
+        cur = Cursor(dry_run=True)
+        cur.location = lambda: at
+        pc = PointerController(st.pointer, st.gestures, ScreenMapper(st.pointer.region), cur)
+        pc.mapper.bounds = (0, 0, 1280, 832)
+        return pc, cur
+
+    clock = [0.0]
+
+    def step(pc, x, y, palm, **kw):
+        clock[0] += 1 / 30
+        f = F.extract(S.pose("point", center=(x, y), size=palm), "Right")
+        pc.update(f, clock[0], 1 / 30, snapping=kw.pop("snapping", True), **kw)
+
+    # The same real movement (in palm lengths) must cross the screen anywhere.
+    for name, palm, place in (("close", 0.20, (0.5, 0.55)), ("across the desk", 0.10, (0.35, 0.6)),
+                              ("far back", 0.05, (0.7, 0.4)), ("across the room", 0.035, (0.25, 0.65))):
+        pc, cur = rig()
+        cx, cy = place
+        for _ in range(20):
+            step(pc, cx, cy, palm)
+        start = cur.position
+        reach = []
+        for ux, uy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            for k in list(np.linspace(0, 1, 9)) + [1] * 6:
+                step(pc, cx + ux * 1.7 * palm * k, cy + uy * 1.6 * palm * k, palm)
+            reach.append(cur.position)
+            for k in list(np.linspace(1, 0, 9)):
+                step(pc, cx + ux * 1.7 * palm * k, cy + uy * 1.6 * palm * k, palm)
+        check(f"{name}: showing the hand leaves the cursor where it was",
+              np.hypot(start[0] - 640, start[1] - 416) < 2, str(start))
+        check(f"{name}: a small comfortable movement reaches every edge",
+              reach[0][0] < 5 and reach[1][0] > 1274 and reach[2][1] < 5 and reach[3][1] > 826,
+              str([tuple(round(v) for v in p) for p in reach]))
+
+    pc, cur = rig(follow=False)
+    for x in [0.5] * 10 + list(np.linspace(0.5, 0.5 + 1.7 * 0.05, 9)):
+        step(pc, x, 0.4, 0.05)
+    check("turned off, the area stays where it was set",
+          pc.mapper.region == Settings().pointer.region)
+
+    # Leaning back with the finger on one spot changes the area, not the cursor.
+    pc, cur = rig()
+    for _ in range(30):
+        step(pc, 0.5, 0.5, 0.20)
+    rest, width = cur.position, pc.mapper.region[2] - pc.mapper.region[0]
+    f0 = F.anchor_point(F.extract(S.pose("point", center=(0.5, 0.5), size=0.20), "Right"), "finger")
+    drift = 0.0
+    for palm in list(np.linspace(0.20, 0.10, 45)) + [0.10] * 60:
+        probe = F.anchor_point(F.extract(S.pose("point", center=(0.5, 0.5), size=palm), "Right"), "finger")
+        step(pc, 0.5 + f0[0] - probe[0], 0.5 + f0[1] - probe[1], palm)
+        drift = max(drift, float(np.hypot(*np.subtract(cur.position, rest))))
+    now = pc.mapper.region[2] - pc.mapper.region[0]
+    check("leaning back shrinks the area without moving the cursor",
+          drift < 3 and 0.4 < now / width < 0.65, f"drift {drift:.1f} px, area {now / width:.2f}x")
+
+    # Held poses park the cursor; coming back must not jump, wherever the hand went.
+    parked = cur.position
+    for x in np.linspace(0.5, 0.8, 20):
+        step(pc, x, 0.5, 0.10, freeze=True)
+    held = cur.position
+    step(pc, 0.8, 0.5, 0.10)
+    step(pc, 0.8, 0.5, 0.10)
+    check("the cursor stays put when the hand moves while it is held",
+          held == parked and np.hypot(*np.subtract(cur.position, parked)) < 2)
+
+    # Turning back from an edge responds at once.
+    for x in list(np.linspace(0.8, 1.1, 10)) + [1.1] * 5:
+        step(pc, x, 0.5, 0.10)
+    edge = cur.position[0]
+    for x in np.linspace(1.1, 1.07, 4):
+        step(pc, x, 0.5, 0.10)
+    check("turning back from the screen edge moves the cursor at once",
+          edge > 1274 and cur.position[0] < edge - 30, f"{edge:.0f} -> {cur.position[0]:.0f}")
+
+    st = Settings()
+    st.pointer.region_palm, st.pointer.follow_hand = 0.12, False
+    back = Settings.from_dict(st.to_dict()).pointer
+    check("the calibrated distance and the switch are saved",
+          back.region_palm == 0.12 and not back.follow_hand)
+
+
 def test_mini_window() -> None:
     section("Mini camera window")
     from airmouse.ui.mini import _image
@@ -1418,7 +1505,7 @@ def test_misread_frame() -> None:
 def main() -> int:
     print("AirMouse test suite (no camera, nothing real is touched)")
     for fn in (test_features, test_poses, test_library, test_filters, test_gestures,
-               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_partial_release, test_index_only_pointing, test_two_fingers, test_scroll_down_rough_tracking, test_scroll_down_hidden_fingers, test_pointing_glitches, test_scroll_lock, test_prediction, test_glide, test_misread_frame, test_primary_hand, test_arrow_shortcuts, test_swipe, test_wave_hold, test_mini_window, test_window_grab, test_actions, test_engine):
+               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_partial_release, test_index_only_pointing, test_two_fingers, test_scroll_down_rough_tracking, test_scroll_down_hidden_fingers, test_pointing_glitches, test_scroll_lock, test_prediction, test_glide, test_misread_frame, test_primary_hand, test_arrow_shortcuts, test_swipe, test_wave_hold, test_follow_area, test_mini_window, test_window_grab, test_actions, test_engine):
         fn()
     print("\n" + "=" * 62)
     print(f"{len(PASS)} passed, {len(FAIL)} failed")

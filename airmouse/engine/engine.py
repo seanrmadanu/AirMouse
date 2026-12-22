@@ -240,7 +240,7 @@ class Engine:
         self._loosen_right_click()
         self.sequences.step_s = g.sequence_step_ms / 1000.0
         self.sequences.window_s = g.sequence_window_ms / 1000.0
-        self.mapper.region = list(self.settings.pointer.region)
+        self.pointer.refit()
         self.mapper.refresh()
         p = self.settings.pointer
         self.pointer.filter.mincutoff = p.smoothing_mincutoff

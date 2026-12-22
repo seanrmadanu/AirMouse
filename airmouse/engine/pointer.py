@@ -19,6 +19,19 @@ HISTORY_S = 1.2
 #: A one-frame jump of the aim longer than this, in palm lengths, is a misread.
 SPIKE_PALMS = 0.8
 
+# The area that follows the hand.
+#: Palm length is judged over this long, from its longer readings: tilting the
+#: hand makes it look shorter, never longer.
+PALM_WINDOW_S = 1.5
+#: The area keeps its size until the hand's size differs by this share...
+RESIZE_AT = 0.15
+#: ...then changes by at most this factor per second (as an exponent).
+RESIZE_RATE = 1.0
+#: Smallest and largest area, relative to the fitted one.
+SIZE_RANGE = (0.16, 1.40)
+#: After this long without a hand its distance is judged afresh.
+PALM_FORGET_S = 1.0
+
 
 class PointerController:
     """Maps a hand onto the cursor, with clutching, precision and scroll modes.
@@ -62,6 +75,10 @@ class PointerController:
         self.snap = TargetSnap()
         self._recenter_next = False
         self._history: deque[tuple[float, np.ndarray, SnapTarget | None]] = deque()
+        self._palms: deque[tuple[float, float]] = deque()
+        self._area = 1.0                # size of the live area, relative to the fitted one
+        self._resizing = False
+        self._fitted: tuple | None = None
 
     # ---- lifecycle -------------------------------------------------------
     def reset(self) -> None:
@@ -105,6 +122,67 @@ class PointerController:
         if self._virtual is None or self._hand_prev is None:
             return np.zeros(2)
         return self._virtual - self.mapper.clamp(self._hand_prev)
+
+    # ---- the area that follows the hand ----------------------------------
+    def refit(self) -> None:
+        """Start again from the saved region if it, or the choice to follow, changed."""
+        s = self.settings
+        wanted = (tuple(s.region), s.follow_hand, s.region_palm)
+        if wanted != self._fitted:
+            self._fitted = wanted
+            self.mapper.region = list(s.region)
+            self._area, self._resizing = 1.0, False
+            self._palms.clear()
+            self._was_frozen = True
+
+    def _fit_size(self, feat: HandFeatures, anchor: np.ndarray, t: float, dt: float) -> None:
+        """Match the area to how large the hand looks, without moving the cursor."""
+        if self._palms and t - self._palms[-1][0] > PALM_FORGET_S:
+            self._palms.clear()
+        fresh = len(self._palms) < 8
+        self._palms.append((t, float(feat.scale)))
+        while t - self._palms[0][0] > PALM_WINDOW_S:
+            self._palms.popleft()
+        palm = float(np.percentile([p for _, p in self._palms], 80))
+        want = float(np.clip(palm / max(self.settings.region_palm, 1e-3), *SIZE_RANGE))
+        gap = float(np.log(want / self._area))
+        if fresh:
+            step = gap                  # a hand that just appeared
+        else:
+            self._resizing = abs(gap) > (0.02 if self._resizing else RESIZE_AT)
+            step = float(np.clip(gap, -RESIZE_RATE * dt, RESIZE_RATE * dt)) if self._resizing else 0.0
+        if step:
+            self._area *= float(np.exp(step))
+            x0, y0, x1, y1 = self.settings.region
+            # Around the hand, so what it points at now stays put.
+            self.mapper.resize((x1 - x0) * self._area, (y1 - y0) * self._area, anchor)
+
+    def _slide(self, by: np.ndarray) -> None:
+        """Slide the area under the hand; stored positions slide with it."""
+        self.mapper.shift(by)
+        self.filter.shift(by)
+        if self._hand_prev is not None:
+            self._hand_prev = self._hand_prev + by
+        if self._raw_prev is not None:
+            self._raw_prev = self._raw_prev + by
+
+    def _center_on(self, target: np.ndarray, feat: HandFeatures) -> None:
+        """Slide the area so the hand's place in it matches the cursor's.
+
+        It must stay where the camera can see the hand; whatever is left over
+        is made up by the next fast movement.
+        """
+        self._slide(target - self._hand_prev)
+        x0, y0, x1, y1 = self.mapper.region
+        w, h = self.mapper.size
+        room = 0.5 * feat.scale         # a tilted finger aims past the hand itself
+        back = np.zeros(2)
+        for i, (lo, hi, size) in enumerate(((x0, x1, w), (y0, y1, h))):
+            low, high = -room, 1.0 + room
+            move = max(low - lo, 0.0) if hi - lo <= high - low and lo < low else min(high - hi, 0.0)
+            back[i] = -move / max(hi - lo, 1e-6) * size
+        if back.any():
+            self._slide(back)
 
     # ---- click rewind ----------------------------------------------------
     def rewind(self, t: float, lookback_s: float | None = None) -> None:
@@ -170,6 +248,9 @@ class PointerController:
 
         # Two-finger scrolling follows whole-hand travel as the fingers extend.
         anchor = feat.palm_center[:2] if scroll else self._anchor(feat)
+        follow = self.settings.follow_hand and not scroll
+        if follow and not freeze and snapping:
+            self._fit_size(feat, anchor, t, dt)
         mapped = self.mapper.to_screen(anchor[0], anchor[1], clip=False)
         smooth = self.filter(self._despike(mapped, feat), t)
 
@@ -190,6 +271,9 @@ class PointerController:
 
         if self._was_frozen or self._virtual is None or self._hand_prev is None:
             self._reanchor(smooth)
+            if follow:
+                self._center_on(self._virtual, feat)
+                smooth = self._hand_prev
 
         delta = smooth - self._hand_prev
         self._hand_prev = smooth
@@ -197,6 +281,13 @@ class PointerController:
         self._speed = 0.55 * self._speed + 0.45 * inst
         gain, fast = self._gain(precision)
         virtual = self._virtual + delta * gain
+        if follow:
+            # Past the edge, the hand takes the area along, so turning back
+            # moves the cursor at once and no edge is ever out of reach.
+            past = self.mapper.clamp(smooth) - smooth
+            if np.abs(past).max() > 1.0:
+                self._slide(past)
+                smooth = self._hand_prev
         if fast > 0:
             # Fast travel pulls the cursor back under the hand, so slow-motion
             # drift never leaves part of the screen out of reach.

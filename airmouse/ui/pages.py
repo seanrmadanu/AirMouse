@@ -248,11 +248,11 @@ class HomePage(Page):
     def on_show(self) -> None:
         self.build_cheatsheet()
         self.pinch_controls.refresh()
-        self.preview.region = list(self.app.settings.pointer.region)
+        self.preview.region = list(self.app.runtime.mapper.region)
 
     def on_tick(self, snap) -> None:
         status = snap.status
-        self.preview.region = list(self.app.settings.pointer.region)
+        self.preview.region = list(self.app.runtime.mapper.region)
         if snap.frame is None:
             self.preview.set_placeholder(
                 self.app.runtime.error or "Camera off.\nIf this persists, check Settings > Permissions."
@@ -712,6 +712,9 @@ class SettingsPage(Page):
                                     font=theme.font(11))
         self.region_note.pack(side="left", padx=12)
         self._show_region()
+        self._toggle(g, "Follow my hand", self.app.settings.pointer.follow_hand, self._set_follow,
+                     "The area moves with your hand and shrinks as you sit farther back. "
+                     "Turn off to keep it fixed where it is set below.")
         edges = theme.Disclosure(g, "Adjust edges by hand", self._edges_open,
                                  lambda v: setattr(self, "_edges_open", v))
         edges.pack(fill="x")
@@ -723,20 +726,26 @@ class SettingsPage(Page):
             self.region_sliders.append(sl)
 
         self._reset(body, [("pointer", f) for f in (
-            "fine_gain", "precision_factor", "deadzone_px", "smoothing_mincutoff", "region")])
+            "fine_gain", "precision_factor", "deadzone_px", "smoothing_mincutoff", "region",
+            "region_palm", "follow_hand")])
 
     def _show_region(self) -> None:
         left, top, right, bottom = self.app.settings.pointer.region
         self.region_note.configure(
             text=f"Using {right - left:.0%} × {bottom - top:.0%} of the camera frame")
 
+    def _set_follow(self, on: bool) -> None:
+        self.app.settings.pointer.follow_hand = bool(on)
+        self.app.settings_changed()
+
     def _calibrate_reach(self) -> None:
         from .reach import ReachDialog
         self.app.set_control(False)
         ReachDialog(self.app, self._apply_reach)
 
-    def _apply_reach(self, region) -> None:
+    def _apply_reach(self, region, palm: float) -> None:
         self.app.settings.pointer.region = region
+        self.app.settings.pointer.region_palm = round(palm, 4)
         self.app.settings_changed()
         if self.section == "pointer" and self.winfo_ismapped():
             for slider, value in zip(self.region_sliders, region):
