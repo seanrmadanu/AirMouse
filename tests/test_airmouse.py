@@ -1249,6 +1249,155 @@ def test_own_window() -> None:
           not eng.local and eng.mapper.size[0] > 700 and not eng.pointer.snap.own_window)
 
 
+def _gathered(center=(0.5, 0.5)) -> np.ndarray:
+    pts = S.pose("open_palm", center=center)
+    wrist, palm = pts[0].copy(), pts[9] - pts[0]
+    meet = wrist + palm * 1.6
+    for chain in F.FINGER_CHAINS.values():
+        chain = list(chain)
+        base, tip = pts[chain[0]].copy(), meet + (pts[chain[0]] - (wrist + palm)) * 0.12
+        out = np.array([base[0] - wrist[0], 0, -0.03])
+        for i, k in enumerate(chain):
+            f = i / (len(chain) - 1)
+            pts[k] = base + (tip - base) * f + out * np.sin(np.pi * f) * 0.3
+    return pts
+
+
+def test_signs() -> None:
+    section("Trackpad signs")
+    from airmouse.engine.shapes import SIGNS, read
+
+    def run(frames, setup=None):
+        eng, cur, kb = Engine(Settings(), PoseLibrary(), BindingStore(), Cursor(dry_run=True),
+                              Keyboard(dry_run=True)), None, None
+        eng.mapper.bounds = (0, 0, 1280, 832)
+        eng.set_control(True)
+        if setup:
+            setup(eng)
+        ran = []
+        real = eng.runner.run_all
+        eng.runner.run_all = lambda actions: ran.extend(a.type for a in actions)
+        t = 0.0
+        for pts, n in frames:
+            for _ in range(n):
+                t += 1 / 30
+                eng.process(F.extract(pts, "Right"), t)
+        return ran, eng
+
+    point = S.pose("point")
+    fist = dict(curls=(0.0, 1.0, 1.0, 1.0, 1.0))
+    thumbs = {}
+    for roll in range(-180, 180, 5):
+        name = read(F.extract(S.hand(**fist, roll=float(roll)), "Right"))
+        thumbs.setdefault(name, []).append(roll)
+    check("a thumb is read in four directions, with gaps between",
+          {"sign:thumb_up", "sign:thumb_down", "sign:thumb_left", "sign:thumb_right", None} == set(thumbs),
+          str({k: len(v) for k, v in thumbs.items()}))
+    want = {"sign:thumb_up": "system.look_up", "sign:thumb_down": "trackpad.smart_zoom",
+            "sign:thumb_left": "system.back", "sign:thumb_right": "system.forward"}
+    for sign, action in want.items():
+        rolls = thumbs[sign]
+        hand = S.hand(**fist, roll=float(rolls[len(rolls) // 2]))
+        ran, _ = run([(point, 15), (hand, 60), (point, 15)])
+        check(f"{SIGNS[sign][1]} does its action once", ran == [action], str(ran))
+    ran, _ = run([(point, 15), (S.pose("pinky_up"), 40), (point, 15), (S.pose("pinky_up"), 40)])
+    check("little finger opens Notification Center, again after letting go",
+          ran == ["system.notifications"] * 2, str(ran))
+    ran, _ = run([(point, 15), (S.pose("pinky_up"), 8), (point, 15)])
+    check("a sign shown briefly does nothing", not ran, str(ran))
+
+    def lift(y0, y1, steps=6, x1=0.5):
+        return [(S.pose("open_palm", center=(0.5, y0)), 15)] + [
+            (S.pose("open_palm", center=(0.5 + (x1 - 0.5) * k / steps, y0 + (y1 - y0) * k / steps)), 1)
+            for k in range(1, steps + 1)] + [(S.pose("open_palm", center=(x1, y1)), 10)]
+    check("raising the open hand shows Mission Control",
+          run(lift(0.95, 0.5))[0] == ["system.mission_control"], str(run(lift(0.95, 0.5))[0]))
+    check("lowering it shows App Exposé", run(lift(0.5, 0.95))[0] == ["system.app_expose"])
+    check("there and back is one gesture",
+          run(lift(0.95, 0.5) + lift(0.5, 0.95)[1:])[0] == ["system.mission_control"])
+    check("slowly moving the open hand does nothing", not run(lift(0.95, 0.5, 45))[0])
+
+    g = _gathered()
+    check("gathered fingertips are recognised", read(F.extract(g, "Right")) == "gathered")
+    ran, _ = run([(S.pose("open_palm"), 15), (g, 25), (S.pose("open_palm"), 20)])
+    check("open hand to gathered opens Apps, and nothing on opening again", ran == ["system.apps"], str(ran))
+    ran, _ = run([(point, 15), (g, 20), (S.pose("open_palm"), 20)])
+    check("gathered to open shows the desktop", ran == ["system.show_desktop"], str(ran))
+
+    twist = [(point, 10), (S.pose("shaka"), 20)] + [(S.pose("shaka", roll=-3.0 * k), 1) for k in range(1, 16)]
+    ran, eng = run(twist + [(point, 15)])
+    names = [n for n, _ in eng.runner.trackpad.events]
+    turned = sum(v for n, v in eng.runner.trackpad.events if n == "rotate")
+    check("twisting thumb and little finger rotates, then ends",
+          not ran and names[0] == "rotate began" and names[-1] == "rotate ended" and 30 < abs(turned) < 60,
+          f"{turned:.0f} degrees")
+
+    def off(eng):
+        eng.bindings.get("notifications").enabled = False
+    ran, eng = run([(point, 15), (S.pose("pinky_up"), 40)], off)
+    check("a sign switched off does nothing", not ran and not eng.signs.holding)
+
+    # Everything Sean already uses, held for two seconds each.
+    ran = []
+    for name in ("point", "peace", "fist", "horns", "open_palm", "pinch", "ok", "three", "four", "gun"):
+        ran += [a for a in run([(point, 10), (S.pose(name), 60), (point, 10)])[0] if not a.startswith("mouse.")]
+    check("the everyday shapes never trigger a sign", not ran, str(ran))
+
+
+def test_two_hand_zoom() -> None:
+    section("Two-hand zoom")
+
+    def hands(eng, t, x1, x2, g1=0.1, g2=0.1):
+        out = []
+        for x, side, gap in ((x1, "Right", g1), (x2, "Left", g2)):
+            f = F.extract(S.pose("ok", center=(x, 0.6), mirror=side == "Left"), side)
+            f.pinch[0] = gap
+            out.append(f)
+        eng.process(out[0], t, out[1])
+
+    def fresh():
+        cur = Cursor(dry_run=True)
+        eng = Engine(Settings(), PoseLibrary(), BindingStore(), cur, Keyboard(dry_run=True))
+        eng.mapper.bounds = (0, 0, 1280, 832)
+        eng.set_control(True)
+        return eng, cur
+
+    eng, cur = fresh()
+    t = 0.0
+    def step(*a):
+        nonlocal t
+        t += 1 / 30
+        hands(eng, t, *a)
+    for _ in range(10):
+        step(0.55, 0.45, 0.8, 0.8)
+    for k in range(6):
+        step(0.55 + 0.01 * k, 0.45, 0.1, 0.8)       # the mouse hand pinches first and drifts
+    for k in range(20):
+        step(0.6 + 0.015 * k, 0.45 - 0.015 * k)
+    grown = sum(np.log1p(v) for _, v in eng.runner.trackpad.events)
+    check("moving pinched hands apart zooms in", grown > 0.5, f"x{np.exp(grown):.1f}")
+    n = len(eng.runner.trackpad.events)
+    for k in range(20):
+        step(0.9 - 0.015 * k, 0.15 + 0.015 * k)
+    back = sum(np.log1p(v) for _, v in eng.runner.trackpad.events[n:])
+    check("bringing them together zooms out", back < -0.5, f"x{np.exp(back):.1f}")
+    for _ in range(12):
+        step(0.6, 0.45, 0.1, 0.8)                    # the other hand lets go first
+    for _ in range(3):
+        step(0.6, 0.45, 0.8, 0.8)
+    check("it never clicks, drags or scrolls", not [e for e in cur.events if e.kind != "move"],
+          str([e.kind for e in cur.events if e.kind != "move"][:4]))
+    check("letting go ends the zoom", eng.runner.trackpad.events[-1][0] == "zoom ended")
+    for g in (0.1, 0.1, 0.1, 0.8, 0.8):
+        step(0.6, 0.45, g, 1.2)
+    check("clicking works again afterwards", any(e.kind == "press" for e in cur.events))
+    eng, cur = fresh()
+    eng.bindings.get("zoom").enabled = False
+    for k in range(20):
+        step(0.6, 0.45)
+    check("zoom can be switched off", not eng.runner.trackpad.events)
+
+
 def test_recording() -> None:
     section("Screen recording")
     from airmouse import screenrec
@@ -1269,7 +1418,7 @@ def test_recording() -> None:
             break
         time.sleep(0.05)
     check("stopping leaves the finished file", bool(done) and done.exists() and not rec.busy, str(done))
-    rec = screenrec.ScreenRecorder(folder, (sys.executable, "-c", "pass"))
+    rec = screenrec.ScreenRecorder(folder / "empty", (sys.executable, "-c", "pass"))
     rec.start()
     rec._process.wait(timeout=10)
     check("a recorder that saves nothing is reported", rec.finished() is False)
@@ -1387,7 +1536,7 @@ def test_actions() -> None:
     check("valid action passes", validate(Action("url.open", {"url": "https://x.com"})) is None)
 
     store = BindingStore(path=Path(tempfile.mkdtemp()) / "b.json")
-    check("defaults cover the mouse and desktop swipes", len(store) == 8, f"{len(store)} bindings")
+    check("defaults cover the mouse and the trackpad", len(store) == 19, f"{len(store)} bindings")
     store.add(Binding("bad", Trigger("pose:four"),
                       [Action("key.shortcut", {"keys": "cmd+bogus"})], "Bad"))
     check("problems are surfaced", any("bogus" in p for p in store.problems()))
@@ -1636,7 +1785,7 @@ def test_misread_frame() -> None:
 def main() -> int:
     print("AirMouse test suite (no camera, nothing real is touched)")
     for fn in (test_features, test_poses, test_library, test_filters, test_gestures,
-               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_partial_release, test_index_only_pointing, test_two_fingers, test_scroll_down_rough_tracking, test_scroll_down_hidden_fingers, test_pointing_glitches, test_scroll_lock, test_prediction, test_glide, test_misread_frame, test_primary_hand, test_arrow_shortcuts, test_swipe, test_wave_hold, test_follow_area, test_zoom, test_own_window, test_recording, test_mini_window, test_window_grab, test_actions, test_engine):
+               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_partial_release, test_index_only_pointing, test_two_fingers, test_scroll_down_rough_tracking, test_scroll_down_hidden_fingers, test_pointing_glitches, test_scroll_lock, test_prediction, test_glide, test_misread_frame, test_primary_hand, test_arrow_shortcuts, test_swipe, test_wave_hold, test_follow_area, test_zoom, test_own_window, test_signs, test_two_hand_zoom, test_recording, test_mini_window, test_window_grab, test_actions, test_engine):
         fn()
     print("\n" + "=" * 62)
     print(f"{len(PASS)} passed, {len(FAIL)} failed")

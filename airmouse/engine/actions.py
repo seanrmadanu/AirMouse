@@ -9,6 +9,7 @@ from typing import Callable
 
 from ..control.cursor import LEFT, MIDDLE, RIGHT, Cursor
 from ..control.keyboard import Keyboard, ShortcutError, parse_shortcut
+from ..control.trackpad import Trackpad
 
 
 @dataclass
@@ -67,6 +68,25 @@ _reg(ActionSpec("url.open", "Open a URL", "System",
                 (ParamSpec("url", "text", "https://", "URL"),)))
 _reg(ActionSpec("shell.run", "Run a command", "System",
                 (ParamSpec("command", "text", "", "Shell command"),)))
+_reg(ActionSpec("trackpad.zoom", "Zoom in and out", "Trackpad", continuous=True,
+                description="Follows the distance between your two pinching hands."))
+_reg(ActionSpec("trackpad.rotate", "Rotate", "Trackpad", continuous=True,
+                description="Follows the twist of your hand."))
+_reg(ActionSpec("trackpad.smart_zoom", "Smart zoom", "Trackpad"))
+_reg(ActionSpec("system.mission_control", "Mission Control", "System"))
+_reg(ActionSpec("system.app_expose", "App Exposé", "System"))
+_reg(ActionSpec("system.show_desktop", "Show desktop", "System"))
+_reg(ActionSpec("system.apps", "Open Apps (was Launchpad)", "System"))
+_reg(ActionSpec("system.notifications", "Notification Center", "System"))
+_reg(ActionSpec("system.look_up", "Look up", "System"))
+_reg(ActionSpec("system.back", "Back a page", "System"))
+_reg(ActionSpec("system.forward", "Forward a page", "System"))
+#: Actions macOS already has a keyboard shortcut for.
+SYSTEM_KEYS = {
+    "system.mission_control": "ctrl+up", "system.app_expose": "ctrl+down",
+    "system.show_desktop": "f11", "system.look_up": "cmd+ctrl+d",
+    "system.back": "cmd+[", "system.forward": "cmd+]",
+}
 _reg(ActionSpec("airmouse.toggle_control", "Pause / resume AirMouse", "AirMouse"))
 _reg(ActionSpec("airmouse.wait", "Wait", "AirMouse",
                 (ParamSpec("ms", "int", 200, "Milliseconds"),)))
@@ -145,6 +165,7 @@ class ActionRunner:
         self.keyboard = keyboard
         self.hooks = hooks or {}
         self.dry_run = dry_run
+        self.trackpad = Trackpad(dry_run)
         self.log: list[str] = []
         self.last_error: str | None = None
 
@@ -191,6 +212,14 @@ class ActionRunner:
             self.keyboard.type_text(str(p.get("text", "")))
         elif t == "key.tap":
             self.keyboard.tap(str(p.get("key", "enter")))
+        elif t in SYSTEM_KEYS:
+            self.keyboard.shortcut(SYSTEM_KEYS[t])
+        elif t == "trackpad.smart_zoom":
+            self.trackpad.smart_zoom()
+        elif t == "system.apps":
+            self._spawn(["open", "-a", "Apps"])
+        elif t == "system.notifications":
+            self.keyboard.fn_key("n")
         elif t == "app.launch":
             self._spawn(["open", "-a", str(p.get("app", ""))])
         elif t == "url.open":

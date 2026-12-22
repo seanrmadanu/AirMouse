@@ -14,6 +14,8 @@ from . import theme
 from .preview import CameraPreview
 from .recorder import ActionDialog, PoseRecorderDialog, SequenceRecorderDialog
 
+from ..engine.shapes import SIGNS
+
 PINCH_LABELS = {
     "pinch:tap": "Pinch thumb + index",
     "pinch:hold": "Pinch and hold",
@@ -37,6 +39,10 @@ def trigger_label(trigger: Trigger, library=None) -> str:
         if library is not None and name in library:
             return library.poses[name].label + "  (yours)"
         return P.LABELS.get(name, name.replace("_", " ").title())
+    if key in SIGNS:
+        return SIGNS[key][1]
+    if key == "zoom:hands":
+        return "Pinch with both hands, move apart or together"
     if key == "swipe:left":
         return "Swipe open hand ←"
     if key == "swipe:right":
@@ -308,6 +314,7 @@ class HomePage(Page):
 GESTURE_GROUPS = [
     ("pinch", "Pinches", "Click, drag and right-click."),
     ("pose", "Hand shapes", "Hold a shape to switch mode or fire an action."),
+    ("trackpad", "Trackpad gestures", "Hold each sign for half a second. These need Take control."),
     ("custom", "Your hand shapes", "Shapes you recorded. Record one with + New."),
     ("seq", "Pose sequences", "A run of shapes held in order, bound to an action."),
 ]
@@ -362,6 +369,8 @@ class GesturesPage(Page):
         key = b.trigger.key
         if key.startswith("seq:"):
             return "seq"
+        if key in SIGNS or key == "zoom:hands":
+            return "trackpad"
         if self._custom_pose(b):
             return "custom"
         if key.startswith("pose:"):
@@ -428,6 +437,10 @@ class GesturesPage(Page):
         else:
             title = trigger_label(b.trigger, self.app.library)
             detail = b.summary
+            if b.trigger.key in SIGNS:
+                detail += "   ·   " + SIGNS[b.trigger.key][0]
+            elif b.trigger.key == "zoom:hands":
+                detail += "   ·   Hands apart zooms in, together zooms out"
         tk.Label(left, text=title, bg=theme.PANEL,
                  fg=theme.TEXT if b.enabled else theme.FAINT,
                  font=theme.font(13, "bold"), anchor="w").pack(anchor="w")

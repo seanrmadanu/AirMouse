@@ -104,6 +104,17 @@ def default_bindings() -> list[Binding]:
            "Swipe your open hand right to left to go to the next desktop or full-screen app"),
         _b("swipe_right", "swipe:right", [Action("key.shortcut", {"keys": "ctrl+left"})],
            "Swipe your open hand left to right to go back"),
+        _b("zoom", "zoom:hands", [Action("trackpad.zoom")], "Zoom"),
+        _b("mission", "sign:palm_up", [Action("system.mission_control")], "Mission Control"),
+        _b("expose", "sign:palm_down", [Action("system.app_expose")], "App Exposé"),
+        _b("apps", "sign:gather", [Action("system.apps")], "Apps"),
+        _b("desktop", "sign:burst", [Action("system.show_desktop")], "Show desktop"),
+        _b("back", "sign:thumb_left", [Action("system.back")], "Back"),
+        _b("forward", "sign:thumb_right", [Action("system.forward")], "Forward"),
+        _b("lookup", "sign:thumb_up", [Action("system.look_up")], "Look up"),
+        _b("smartzoom", "sign:thumb_down", [Action("trackpad.smart_zoom")], "Smart zoom"),
+        _b("notifications", "sign:pinky", [Action("system.notifications")], "Notification Center"),
+        _b("rotate", "sign:shaka", [Action("trackpad.rotate")], "Rotate"),
     ]
 
 

@@ -26,6 +26,7 @@ class PrimaryHand:
     def __init__(self, side: str = "Right"):
         self.side = side
         self.ignored = False        # only the other hand is in view
+        self.other: HandFeatures | None = None      # the hand not in charge
         self._at: np.ndarray | None = None
         self._seen = -10.0
         self._wrong_since: float | None = None
@@ -37,7 +38,7 @@ class PrimaryHand:
             self._wrong_since = None
 
     def pick(self, hands: list[HandFeatures], t: float) -> HandFeatures | None:
-        self.ignored = False
+        self.ignored, self.other = False, None
         if self._at is not None and t - self._seen > MEMORY_S:
             self._at = None
             self._wrong_since = None
@@ -66,6 +67,7 @@ class PrimaryHand:
                 return None
             chosen = self._outermost(mine)
             self._wrong_since = None
+        self.other = next((h for h in hands if h is not chosen), None)
         self._at = np.array(chosen.palm_center[:2], dtype=float)
         self._seen = t
         if chosen.handedness != self.side:

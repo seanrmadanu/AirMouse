@@ -37,6 +37,9 @@ MODIFIERS = {"cmd", "command", "super", "win", "meta", "ctrl", "control",
 #: system shortcuts such as Ctrl-arrow (switch desktop) when they are missing,
 #: and pynput does not send them.
 ARROWS = {Key.left: 123, Key.right: 124, Key.down: 125, Key.up: 126}
+#: Show Desktop is F11 with Fn, sent the same way for the same reason.
+F11 = 103
+FN_KEYS = {"n": 45}               # Fn-N: Notification Center
 _ARROW_FLAGS = Quartz.kCGEventFlagMaskSecondaryFn | Quartz.kCGEventFlagMaskNumericPad
 _MOD_FLAGS = {
     Key.cmd: Quartz.kCGEventFlagMaskCommand, Key.ctrl: Quartz.kCGEventFlagMaskControl,
@@ -102,6 +105,9 @@ class Keyboard:
                 Quartz.CGEventSetFlags(event, arrow_flags(mods))
                 Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
             return
+        if key == Key.f11 and not mods:
+            self._fn(F11)
+            return
         for m in mods:
             self._kb.press(m)
         try:
@@ -110,6 +116,19 @@ class Keyboard:
         finally:
             for m in reversed(mods):
                 self._kb.release(m)
+
+    def fn_key(self, name: str) -> None:
+        """A key pressed together with Fn (Globe)."""
+        self._record("shortcut", f"fn+{name}")
+        if not self.dry_run:
+            self._fn(FN_KEYS[name])
+
+    @staticmethod
+    def _fn(code: int) -> None:
+        for down in (True, False):
+            event = Quartz.CGEventCreateKeyboardEvent(None, code, down)
+            Quartz.CGEventSetFlags(event, Quartz.kCGEventFlagMaskSecondaryFn)
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
 
     def type_text(self, text: str) -> None:
         self._record("type", text)

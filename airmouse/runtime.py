@@ -177,7 +177,7 @@ class Runtime:
                 except Exception:
                     pass
 
-            status = self.engine.process(feat, now)
+            status = self.engine.process(feat, now, self.primary.other if feat is not None else None)
 
             dt = now - last
             last = now

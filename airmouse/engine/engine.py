@@ -20,6 +20,7 @@ from .bindings import BindingStore
 from .gestures import GestureEvent, PinchDetector, PoseStabilizer, SwipeDetector
 from .pointer import PointerController
 from .sequences import SequenceMatcher, SequenceRecorder
+from .shapes import SignDetector
 
 #: Which fingertip each pinch channel watches.
 PINCH_CHANNELS = {"pinch": 1, "pinch2": 2, "pinch3": 3}
@@ -76,6 +77,19 @@ SCROLL_FLIP_S = 1.2
 #: a pinch must show in two frames running before it counts.
 FAR_HAND = 0.11
 
+#: Zoom: both hands pinch, and the distance between them does the zooming.
+#: +1 enlarges as the hands move apart; -1 is the other way round.
+ZOOM_DIRECTION = 1
+#: Moving the hands from touching to a full frame width apart zooms by e^2.2, 9x.
+ZOOM_GAIN = 2.2
+#: Fast hands blur and their pinches read loose, so they hold on until this gap.
+ZOOM_HOLD_GAP = 0.65
+ZOOM_GRACE_S = 0.25
+#: One hand pinches a little before the other. With the other hand up and its
+#: fingers this close to pinching, the first one waits this long to drag.
+ZOOM_NEAR_GAP = 0.90
+ZOOM_WAIT_S = 0.40
+
 
 @dataclass
 class WindowGrip:
@@ -118,6 +132,7 @@ class EngineStatus:
         if not self.tracking:
             return "Waiting for hand"
         for mode, label in (("window_drag", "Moving window"), ("drag", "Dragging"),
+                            ("zoom", "Zooming"), ("rotate", "Rotating"),
                             ("freeze", "Cursor parked"), ("precision", "Precision pointing")):
             if mode in self.modes:
                 return label
@@ -168,6 +183,13 @@ class Engine:
         self._pinch_origin = {name: np.zeros(2) for name in PINCH_CHANNELS}
         self._loosen_right_click()
         self.swipe = SwipeDetector()
+        self.signs = SignDetector()
+        self._zoom_gap: float | None = None     # distance between two pinching hands
+        self._zoom_at = -10.0
+        self._zoom_frames = 0
+        self._zoom_lock = False         # zoomed, and the hand has not let go since
+        self._zoom_open = 0
+        self._sign_was = False
         self.sequences = SequenceMatcher(g.sequence_step_ms / 1000.0, g.sequence_window_ms / 1000.0)
         self.recorder: SequenceRecorder | None = None
 
@@ -273,6 +295,9 @@ class Engine:
         if "drag" in self.active_modes:
             self.cursor.drag_end(LEFT)
             self._announce("Button released")
+        self.runner.trackpad.end()
+        self.signs.reset()
+        self._zoom_gap, self._zoom_lock, self._zoom_frames = None, False, 0
         self.cursor.release_all()
         self.active_modes.clear()
         self._scroll_lock = False
@@ -324,7 +349,70 @@ class Engine:
         return P.classify(feat, self.settings.gestures.pinch_on)
 
     # ---- main step -------------------------------------------------------
-    def process(self, feat: HandFeatures | None, t: float) -> EngineStatus:
+    def _bound(self, key: str) -> bool:
+        return bool(self.bindings.for_key(key))
+
+    def _update_zoom(self, feat: HandFeatures | None, other: HandFeatures | None, t: float) -> bool:
+        """Two pinching hands zoom. True while they have the mouse hand busy."""
+        if not self.settings.control_enabled or not self._bound("zoom:hands"):
+            if self._zoom_gap is not None:
+                self.runner.trackpad.end()
+            self._zoom_gap, self._zoom_lock, self._zoom_frames = None, False, 0
+            return False
+        zooming = self._zoom_gap is not None
+        limit = ZOOM_HOLD_GAP if zooming else self.pinches["pinch"].on_below
+        both = feat is not None and other is not None and all(
+            h.pinch[0] < limit and P.pinch_eligible(h, 1) for h in (feat, other))
+        if both:
+            a, b = (h.raw[[4, 8], :2].mean(axis=0) for h in (feat, other))
+            gap = float(np.hypot(a[0] - b[0], (a[1] - b[1]) * 0.75))
+            self._zoom_frames += 1
+            if not zooming and self._zoom_frames >= 2:
+                if self.active_modes.keys() & {"drag", "window_drag"}:
+                    self._release_everything()
+                self._zoom_lock, self._zoom_open = True, 0
+                self._zoom_gap = gap
+                self._announce("Zoom")
+            elif zooming:
+                gap = 0.4 * self._zoom_gap + 0.6 * gap      # steadies tracking jitter
+                change = ZOOM_DIRECTION * ZOOM_GAIN * (gap - self._zoom_gap)
+                if abs(change) > 0.004:
+                    self.runner.trackpad.zoom(float(np.exp(change)) - 1.0)
+                    self._zoom_gap = gap
+            self._zoom_at = t
+        elif zooming and t - self._zoom_at > ZOOM_GRACE_S:
+            self._zoom_gap, self._zoom_frames = None, 0
+            self.runner.trackpad.end()
+        elif not zooming:
+            self._zoom_frames = 0
+        if self._zoom_lock and self._zoom_gap is None and feat is not None:
+            # One hand always lets go first; the other must not click then.
+            apart = feat.pinch[0] > self.pinches["pinch"].off_above
+            self._zoom_open = self._zoom_open + 1 if apart else 0
+            if self._zoom_open >= 3:
+                self._zoom_lock = False
+        return self._zoom_lock
+
+    def _update_signs(self, feat: HandFeatures, t: float, busy: bool) -> list[GestureEvent]:
+        """The held signs that stand in for the rest of the trackpad."""
+        busy = (busy or not self.settings.control_enabled or self._down or self._scroll_feat is not None
+                or bool(self.active_modes.keys() & {"drag", "window_drag", "scroll"}))
+        enabled = {b.trigger.key for b in self.bindings
+                   if b.enabled and b.trigger.key.startswith("sign:")}
+        events = self.signs.update(feat, t, busy, enabled)
+        if self.signs.holding and not self._sign_was:
+            # Folding the hand into the sign dragged the cursor along.
+            self.pointer.rewind(t, 0.40)
+        self._sign_was = self.signs.holding
+        if self.signs.twisting:
+            self.runner.trackpad.rotate(-self.signs.twist)
+        elif self._zoom_gap is None:
+            self.runner.trackpad.end()
+        return events
+
+    def process(self, feat: HandFeatures | None, t: float,
+                other: HandFeatures | None = None) -> EngineStatus:
+        """``other`` is the second hand in view. It only ever takes part in zooming."""
         dt = 1.0 / 30.0 if self._last_t is None else max(t - self._last_t, 1e-4)
         self._last_t = t
         self._update_local(feat, t)
@@ -333,6 +421,7 @@ class Engine:
                 self._wave_hold = False
             self._seen_at = t
         events: list[GestureEvent] = []
+        zooming = self._update_zoom(feat, other, t)
 
         if feat is None and self._scroll_feat is not None:
             if self.control_enabled and t - self._two_ok_at <= SCROLL_GRACE_S:
@@ -349,6 +438,12 @@ class Engine:
             self._joined_since = None
             self._open_frames = self._wave_point = 0
             self._drop_window()
+            self.signs.reset()
+            self._sign_was = False
+            if self._zoom_gap is None:
+                self.runner.trackpad.end()
+                if t - self._seen_at > WAVE_LOST_S:
+                    self._zoom_lock = False
             self.stabilizer.reset()
             self._stable_match = P.PoseMatch("none", 0)
             for detector in self.pinches.values():
@@ -367,6 +462,9 @@ class Engine:
 
         match = self.classify(feat)
         waving = self._update_wave_hold(feat, t, dt)
+        # A shape the user recorded wins over a built-in sign that looks like it.
+        signs = self._update_signs(feat, t, zooming or match.source == "custom")
+        waving = waving or zooming or self.signs.holding
         events += self.stabilizer.update(match.name, t)
         if waving:
             # Poses seen mid-wave are the hand opening, closing or blurring.
@@ -416,6 +514,10 @@ class Engine:
                     eligible = False
                 if self._down or self._scroll_lock or waving or self._scroll_feat is not None:
                     eligible = False        # a passing thumb is not a click
+                if (name == "pinch" and det.closed and not det.holding and other is not None
+                        and self._bound("zoom:hands") and t - det.closed_at < ZOOM_WAIT_S
+                        and other.pinch[0] < ZOOM_NEAR_GAP):
+                    eligible = False        # the other hand may be about to join in
                 was_closed = det.closed
                 if not det.closed:
                     self._pinch_origin[name] = anchor
@@ -443,7 +545,7 @@ class Engine:
             # An open hand waved sideways switches desktops, like the trackpad.
             tips = feat.raw[[8, 12, 16, 20], :2].mean(axis=0)
             events += self.swipe.update(
-                not self.local and self._open_hand(feat) and not self._down and self._scroll_feat is None, float(tips[0]) * 4 / 3, float(tips[1]), hand, t)
+                not self.local and not zooming and self._open_hand(feat) and not self._down and self._scroll_feat is None, float(tips[0]) * 4 / 3, float(tips[1]), hand, t)
 
             if self.control_enabled:
                 self.swipes += sum(ev.name.startswith("swipe:") for ev in events)
@@ -456,6 +558,7 @@ class Engine:
         if self.recorder is not None:
             self.recorder.update(self.stabilizer.stable, t)
 
+        events += signs
         self._dispatch(events, t)
 
         if match.name == self.stabilizer.stable:
@@ -491,6 +594,10 @@ class Engine:
         else:
             self.pointer.on_hand_lost()
 
+        if self._zoom_gap is not None:
+            modes.add("zoom")
+        elif self.signs.twisting:
+            modes.add("rotate")
         pinch_distance = float(feat.pinch[0])
         self._gap_prev = pinch_distance
         self.status = EngineStatus(
@@ -746,6 +853,8 @@ class Engine:
         else:
             clicks = [a.label for a in resolved if a.type in
                       ("mouse.click", "mouse.double_click", "mouse.right_click", "mouse.middle_click")]
+            if ev.name.startswith("sign:"):
+                self._announce(label)
             if clicks:
                 self._announce(" / ".join(clicks))
         self._note(label if count < 2 else f"{label} (x2)")
