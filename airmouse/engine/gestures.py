@@ -81,6 +81,8 @@ class SwipeDetector:
     BOUT_S = 5.0
     #: Speed is measured over this long.
     SPEED_S = 0.10
+    #: Real swipes peak near 22 palm lengths/s; more is a tracking jump.
+    TOP = 25.0
     #: Slower than this share of a normal swipe is just moving the hand.
     SLOW = 0.5
     #: After a fast stroke one way, slower than this share of it is coming back.
@@ -124,7 +126,7 @@ class SwipeDetector:
                      f"{'SWIPE' if self._fired else '-':5} usual {np.median(self._speeds or [0]):5.1f} "
                      f"return {self._return_ratio:.2f} back {int(self._returned)} settled {int(self._settled)}")
         if self._fired:
-            self._speeds = (self._speeds + [self._peak])[-5:]
+            self._speeds = (self._speeds + [min(self._peak, self.TOP)])[-5:]
         self._dir, self._peak, self._fired = new_dir, 0.0, False
 
     def _normal(self, t: float) -> float:

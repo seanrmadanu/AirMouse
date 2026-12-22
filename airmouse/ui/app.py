@@ -11,6 +11,7 @@ from ..engine.bindings import BindingStore
 from ..runtime import Runtime
 from ..vision.library import PoseLibrary
 from . import theme
+from .mini import MiniWindow
 from .pages import GesturesPage, HelpPage, HomePage, ScrollFrame, SettingsPage
 
 NAV = [
@@ -41,7 +42,10 @@ class AirMouseApp(tk.Tk):
         self.runtime = Runtime(self.settings, self.library, self.bindings, dry_run=dry_run)
 
         self._save_job = None
+        self.mini: MiniWindow | None = None
         self._build()
+        if self.settings.mini_window:
+            self.show_mini(True)
         self.bind("<MouseWheel>", ScrollFrame.handle_wheel, add="+")
         if self.tk.call("info", "commands", "::tk::PreciseScrollDeltas"):
             command = self.register(self._trackpad_scroll)
@@ -134,6 +138,20 @@ class AirMouseApp(tk.Tk):
         )
         self.banner.pack(fill="x", before=self.content)
 
+    # ---- mini window -----------------------------------------------------
+    def show_mini(self, on: bool) -> None:
+        if on and self.mini is None:
+            # Closing is deferred: the button cannot vanish inside its own click.
+            self.mini = MiniWindow(lambda: self.after(0, self.show_mini, False),
+                                   self.settings.mini_origin)
+        elif not on and self.mini is not None:
+            self.settings.mini_origin = self.mini.origin
+            self.mini.close()
+            self.mini = None
+        self.settings.mini_window = on
+        self.pages["home"].show_mini_state(on)
+        self.settings_changed()
+
     # ---- runtime ---------------------------------------------------------
     def _start_runtime(self) -> None:
         self.runtime.start()
@@ -196,6 +214,8 @@ class AirMouseApp(tk.Tk):
             except tk.TclError:
                 pass
         on = self.settings.control_enabled
+        if self.mini is not None:
+            self.mini.update(snap.frame, on and snap.status.tracking)
         if on != self._control_state:
             self._control_state = on
             self.arm_btn.set_text("Release control" if on else "Take control")
@@ -243,6 +263,9 @@ class AirMouseApp(tk.Tk):
         finally:
             if self._save_job is not None:
                 self.after_cancel(self._save_job)
+            if self.mini is not None:
+                self.settings.mini_origin = self.mini.origin
+                self.mini.close()
             self._save_settings()
             self.destroy()
 

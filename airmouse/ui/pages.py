@@ -165,6 +165,9 @@ class HomePage(Page):
         self.fps_label = tk.Label(camera_head, text="", bg=theme.BG, fg=theme.FAINT,
                                   font=theme.font(10, mono=True))
         self.fps_label.pack(side="right")
+        self.mini_btn = theme.FlatButton(camera_head, "Open mini window", self.toggle_mini,
+                                         size=11, pad=(12, 4))
+        self.mini_btn.pack(side="left", padx=(14, 0))
 
         self.preview = CameraPreview(left, 480, 420)
         self.preview.grid(row=1, column=0, sticky="nsew")
@@ -205,6 +208,12 @@ class HomePage(Page):
         self.cheat.pack(fill="both", expand=True)
         self._rows: dict[str, tuple] = {}
         self.build_cheatsheet()
+
+    def toggle_mini(self) -> None:
+        self.app.show_mini(self.app.mini is None)
+
+    def show_mini_state(self, on: bool) -> None:
+        self.mini_btn.set_text("Close mini window" if on else "Open mini window")
 
     def set_hand(self, side: str) -> None:
         self.app.settings.camera.primary_hand = side

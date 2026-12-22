@@ -1057,6 +1057,21 @@ def test_wave_hold() -> None:
           np.hypot(*np.subtract(cur.position, parked)) > 20)
 
 
+def test_mini_window() -> None:
+    section("Mini camera window")
+    from airmouse.ui.mini import _image
+    frame = np.zeros((480, 640, 3), np.uint8)
+    frame[:, :, 2] = 255
+    image = _image(frame, 512)
+    import Quartz
+    check("the video keeps its shape", (Quartz.CGImageGetWidth(image), Quartz.CGImageGetHeight(image)) == (512, 384))
+    st = Settings()
+    check("the mini window starts closed", not st.mini_window)
+    st.mini_window, st.mini_origin = True, [12.0, 34.0]
+    back = Settings.from_dict(st.to_dict())
+    check("it comes back where it was left", back.mini_window and back.mini_origin == [12.0, 34.0])
+
+
 def test_window_grab() -> None:
     section("Three-fingertip window grab")
     settings = Settings()
@@ -1403,7 +1418,7 @@ def test_misread_frame() -> None:
 def main() -> int:
     print("AirMouse test suite (no camera, nothing real is touched)")
     for fn in (test_features, test_poses, test_library, test_filters, test_gestures,
-               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_partial_release, test_index_only_pointing, test_two_fingers, test_scroll_down_rough_tracking, test_scroll_down_hidden_fingers, test_pointing_glitches, test_scroll_lock, test_prediction, test_glide, test_misread_frame, test_primary_hand, test_arrow_shortcuts, test_swipe, test_wave_hold, test_window_grab, test_actions, test_engine):
+               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_partial_release, test_index_only_pointing, test_two_fingers, test_scroll_down_rough_tracking, test_scroll_down_hidden_fingers, test_pointing_glitches, test_scroll_lock, test_prediction, test_glide, test_misread_frame, test_primary_hand, test_arrow_shortcuts, test_swipe, test_wave_hold, test_mini_window, test_window_grab, test_actions, test_engine):
         fn()
     print("\n" + "=" * 62)
     print(f"{len(PASS)} passed, {len(FAIL)} failed")

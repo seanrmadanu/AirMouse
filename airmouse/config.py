@@ -202,6 +202,8 @@ class Settings:
     gestures: GestureSettings = field(default_factory=GestureSettings)
     control_enabled: bool = False    # start paused; user arms it deliberately
     show_overlay: bool = True
+    mini_window: bool = False        # small floating camera window
+    mini_origin: list = field(default_factory=list)   # where it was left
     version: int = SETTINGS_VERSION
 
     # ---- persistence -----------------------------------------------------
