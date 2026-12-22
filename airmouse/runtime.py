@@ -19,6 +19,7 @@ from .vision.camera import Camera, CameraError
 from .vision.landmarker import HandTracker
 from .vision.library import PoseLibrary
 from .vision.primary import PrimaryHand
+from .vision.zoom import Zoom
 
 
 PREVIEW_WIDTH = 640
@@ -72,6 +73,7 @@ class Runtime:
             self.engine.swipe.log = _swipe_log
 
         self.primary = PrimaryHand(settings.camera.primary_hand)
+        self.zoom = Zoom()
         self.camera: Camera | None = None
         self.tracker: HandTracker | None = None
         self._thread: threading.Thread | None = None
@@ -155,7 +157,7 @@ class Runtime:
             now = time.perf_counter()
             d0 = now
             try:
-                hands = self.tracker.detect(frame, int((now - t0) * 1000))
+                hands = self.tracker.detect(frame, int((now - t0) * 1000), self.zoom.window)
             except Exception as e:
                 self.error = f"Hand tracking failed: {e}"
                 break
@@ -166,7 +168,9 @@ class Runtime:
                 self.primary.set_side(self.settings.camera.primary_hand)
                 feat = None
             else:
-                feat = self.primary.pick(hands, now)
+                feat = self.primary.pick([h for h in hands if self.zoom.accept(h.score)], now)
+            self.zoom.update(None if feat is None else feat.palm_center,
+                             0.0 if feat is None else feat.scale, now)
             if feat is not None and self.sample_sink is not None:
                 try:
                     self.sample_sink(feat)

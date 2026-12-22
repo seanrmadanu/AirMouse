@@ -60,7 +60,12 @@ class HandTracker:
         self._landmarker = vision.HandLandmarker.create_from_options(options)
         self._last_ms = -1
 
-    def detect(self, frame_bgr: np.ndarray, timestamp_ms: int) -> list[F.HandFeatures]:
+    def detect(self, frame_bgr: np.ndarray, timestamp_ms: int,
+               window: tuple[float, float, float] = (0.0, 0.0, 1.0)) -> list[F.HandFeatures]:
+        """Hands in the frame, or in the (x, y, size) part of it given by ``window``.
+
+        Positions are always fractions of the whole frame.
+        """
         import mediapipe as mp
 
         # VIDEO mode requires strictly increasing timestamps.
@@ -68,6 +73,12 @@ class HandTracker:
             timestamp_ms = self._last_ms + 1
         self._last_ms = timestamp_ms
 
+        left, top, size = window
+        if size < 1.0:
+            h, w = frame_bgr.shape[:2]
+            x, y = round(left * w), round(top * h)
+            frame_bgr = np.ascontiguousarray(
+                frame_bgr[y:y + round(size * h), x:x + round(size * w)])
         rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
         image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
         result = self._landmarker.detect_for_video(image, timestamp_ms)
@@ -75,6 +86,8 @@ class HandTracker:
         hands: list[F.HandFeatures] = []
         for i, lms in enumerate(result.hand_landmarks):
             pts = np.array([[p.x, p.y, p.z] for p in lms], dtype=np.float64)
+            if size < 1.0:
+                pts = pts * size + np.array([left, top, 0.0])
             label, score = "Unknown", 1.0
             if i < len(result.handedness) and result.handedness[i]:
                 cat = result.handedness[i][0]

@@ -183,6 +183,7 @@ class Engine:
         self._scroll_lock = False       # scrolled, and not clearly pointing since
         self._rearm = 0
         self._seen_at = -10.0
+        self.swipes = 0                 # desktop swipes made, for the UI to notice
         self._open_frames = 0           # frames in a row the hand is open
         self._wave_hold = False         # cursor parked while waving between desktops
         self._wave_shut_s = 0.0         # time in view without looking open
@@ -390,6 +391,8 @@ class Engine:
             events += self.swipe.update(
                 self._open_hand(feat) and not self._down and self._scroll_feat is None, float(tips[0]) * 4 / 3, float(tips[1]), hand, t)
 
+            if self.control_enabled:
+                self.swipes += sum(ev.name.startswith("swipe:") for ev in events)
             for ev in events:
                 if ev.kind == "enter" and ev.name.startswith("pose:"):
                     self.sequences.on_pose_enter(ev.name.split(":", 1)[1], t)

@@ -43,6 +43,9 @@ class AirMouseApp(tk.Tk):
 
         self._save_job = None
         self.mini: MiniWindow | None = None
+        # Closed by hand: stay closed until control is taken again.
+        self._mini_dismissed = False
+        self._swipes_seen = 0
         self._build()
         if self.settings.mini_window:
             self.show_mini(True)
@@ -139,7 +142,9 @@ class AirMouseApp(tk.Tk):
         self.banner.pack(fill="x", before=self.content)
 
     # ---- mini window -----------------------------------------------------
-    def show_mini(self, on: bool) -> None:
+    def show_mini(self, on: bool, by_itself: bool = False) -> None:
+        if not by_itself:
+            self._mini_dismissed = not on
         if on and self.mini is None:
             # Closing is deferred: the button cannot vanish inside its own click.
             self.mini = MiniWindow(lambda: self.after(0, self.show_mini, False),
@@ -148,7 +153,8 @@ class AirMouseApp(tk.Tk):
             self.settings.mini_origin = self.mini.origin
             self.mini.close()
             self.mini = None
-        self.settings.mini_window = on
+        if not by_itself:
+            self.settings.mini_window = on     # reopen next time only if asked for
         self.pages["home"].show_mini_state(on)
         self.settings_changed()
 
@@ -181,6 +187,7 @@ class AirMouseApp(tk.Tk):
                 self.set_banner("The camera is not running, so there is nothing to track.", "bad")
                 return
             self.set_banner("")
+            self._mini_dismissed = False
         self.runtime.set_control(on)
 
     def settings_changed(self) -> None:
@@ -214,6 +221,11 @@ class AirMouseApp(tk.Tk):
             except tk.TclError:
                 pass
         on = self.settings.control_enabled
+        swipes = self.runtime.engine.swipes
+        if swipes != self._swipes_seen:
+            self._swipes_seen = swipes
+            if self.mini is None and not self._mini_dismissed:
+                self.show_mini(True, by_itself=True)
         if self.mini is not None:
             self.mini.update(snap.frame, on and snap.status.tracking)
         if on != self._control_state:

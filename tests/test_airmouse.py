@@ -1144,6 +1144,40 @@ def test_follow_area() -> None:
           back.region_palm == 0.12 and not back.follow_hand)
 
 
+def test_zoom() -> None:
+    section("Finding a hand from far away")
+    from airmouse.vision.zoom import FULL, Zoom
+    z, t = Zoom(), 0.0
+
+    def see(center, palm=0.0, n=1):
+        nonlocal t
+        out = []
+        for _ in range(n):
+            t += 1 / 30
+            z.update(center, palm, t)
+            out.append(z.window)
+        return out
+
+    check("a hand near the camera uses the full picture", set(see((0.5, 0.5), 0.20, 30)) == {FULL})
+    check("a brief loss does not start a search", set(see(None, n=10)) == {FULL})
+    looks = see(None, n=60)
+    check("a lost hand is searched for in parts, and in full every other frame",
+          looks.count(FULL) >= 28 and len(set(looks)) >= 10, f"{len(set(looks))} places")
+    while z.window == FULL:
+        see(None)
+    check("one doubtful sighting is not enough", not z.accept(0.95) and not z.accept(0.95) and z.accept(0.95))
+    see((0.62, 0.45), 0.03)
+    left, top, size = z.window
+    check("a far hand is magnified and in the middle",
+          size < 0.4 and abs(left + size / 2 - 0.62) < 0.01 and abs(top + size / 2 - 0.45) < 0.01)
+    steady = {see((0.62 + 0.04 * np.sin(i / 5), 0.45), 0.03)[0] for i in range(60)}
+    check("small movements keep the same view", len(steady) == 1)
+    see((0.80, 0.45), 0.03)
+    check("the view follows a hand that moves away", z.window[0] > left + 0.1)
+    see((0.5, 0.5), 0.20)
+    check("coming close goes back to the full picture", z.window == FULL)
+
+
 def test_mini_window() -> None:
     section("Mini camera window")
     from airmouse.ui.mini import _image
@@ -1505,7 +1539,7 @@ def test_misread_frame() -> None:
 def main() -> int:
     print("AirMouse test suite (no camera, nothing real is touched)")
     for fn in (test_features, test_poses, test_library, test_filters, test_gestures,
-               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_partial_release, test_index_only_pointing, test_two_fingers, test_scroll_down_rough_tracking, test_scroll_down_hidden_fingers, test_pointing_glitches, test_scroll_lock, test_prediction, test_glide, test_misread_frame, test_primary_hand, test_arrow_shortcuts, test_swipe, test_wave_hold, test_follow_area, test_mini_window, test_window_grab, test_actions, test_engine):
+               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_partial_release, test_index_only_pointing, test_two_fingers, test_scroll_down_rough_tracking, test_scroll_down_hidden_fingers, test_pointing_glitches, test_scroll_lock, test_prediction, test_glide, test_misread_frame, test_primary_hand, test_arrow_shortcuts, test_swipe, test_wave_hold, test_follow_area, test_zoom, test_mini_window, test_window_grab, test_actions, test_engine):
         fn()
     print("\n" + "=" * 62)
     print(f"{len(PASS)} passed, {len(FAIL)} failed")
