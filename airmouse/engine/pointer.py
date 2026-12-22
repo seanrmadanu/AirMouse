@@ -105,6 +105,14 @@ class PointerController:
         self._committed = None
         self._recenter_next = True
 
+    def recenter_in_place(self) -> None:
+        """The target area changed: carry on from where the cursor is."""
+        self.snap.clear()
+        self.filter.reset()
+        self.deadzone.reset()
+        self._virtual = self._hand_prev = self._raw_prev = self._committed = None
+        self._history.clear()
+
     def on_hand_lost(self) -> None:
         self.snap.clear()
         self.filter.reset()

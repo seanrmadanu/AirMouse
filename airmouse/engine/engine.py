@@ -37,6 +37,11 @@ WAVE_POINT_FRAMES = 4
 WAVE_RELEASE_S = 0.5
 #: A hand that never points again gets its clicks back after this long.
 WAVE_GIVE_UP_S = 2.0
+#: Inside AirMouse's own window the hand works without taking control. It joins
+#: in only once it clearly points, and steps aside while the trackpad is in use.
+LOCAL_POINT_FRAMES = 4
+LOCAL_LOST_S = 1.0
+LOCAL_YIELD_S = 1.2
 WAVE_LOST_S = 1.0
 #: Opening the hand drags the fingertip along; the cursor goes back this far.
 WAVE_REWIND_S = 0.25
@@ -197,20 +202,67 @@ class Engine:
         self._last_t: float | None = None
         self.status = EngineStatus()
         self._stable_match = P.PoseMatch("none", 0)
+        #: Set by the UI: the (x0, y0, x1, y1) the hand may work in without
+        #: control being taken, or None.
+        self.local_window: tuple[float, float, float, float] | None = None
+        self.local = False              # that is what is happening now
+        self._local_bounds: tuple | None = None
+        self._local_point = 0
+        self._yield_until = -10.0
         self._feedback = ""
         self._feedback_until = 0.0
 
     # ---- control gate ----------------------------------------------------
     @property
     def control_enabled(self) -> bool:
-        return self.settings.control_enabled
+        return self.settings.control_enabled or self.local
 
     def set_control(self, on: bool) -> None:
         if on == self.settings.control_enabled:
             return
+        self._leave_local()
         self.settings.control_enabled = on
         if not on:
             self._release_everything()
+
+    def _leave_local(self) -> None:
+        if self.local:
+            self.local = False
+            self._release_everything()
+        if self._local_bounds is not None:
+            self._local_bounds = None
+            self.pointer.snap.own_window = False
+            self.mapper.refresh()
+        self._local_point = 0
+
+    def _update_local(self, feat: HandFeatures | None, t: float) -> None:
+        """Decide whether the hand works inside AirMouse's window this frame."""
+        window = self.local_window
+        if self.settings.control_enabled or window is None or t - self._seen_at > LOCAL_LOST_S:
+            if self.local or self._local_bounds is not None:
+                self._leave_local()
+            return
+        if self.local and self.cursor.moved_by_user():
+            self._leave_local()
+            self._yield_until = t + LOCAL_YIELD_S
+        if t < self._yield_until:
+            if self.cursor.moved_by_user():
+                self._yield_until = t + LOCAL_YIELD_S
+            self.cursor.adopt()
+            return
+        if not self.local:
+            pointing = feat is not None and P.index_pointing(feat)
+            self._local_point = self._local_point + 1 if pointing else 0
+            if self._local_point < LOCAL_POINT_FRAMES:
+                return
+            self.cursor.adopt()
+            self.pointer.reset()
+            self.local = True
+        if window != self._local_bounds:
+            self._local_bounds = window
+            self.mapper.bounds = window
+            self.pointer.snap.own_window = True
+            self.pointer.recenter_in_place()
 
     def toggle_control(self) -> None:
         self.set_control(not self.settings.control_enabled)
@@ -242,7 +294,8 @@ class Engine:
         self.sequences.step_s = g.sequence_step_ms / 1000.0
         self.sequences.window_s = g.sequence_window_ms / 1000.0
         self.pointer.refit()
-        self.mapper.refresh()
+        if self._local_bounds is None:
+            self.mapper.refresh()
         p = self.settings.pointer
         self.pointer.filter.mincutoff = p.smoothing_mincutoff
         self.pointer.filter.beta = p.smoothing_beta
@@ -274,6 +327,7 @@ class Engine:
     def process(self, feat: HandFeatures | None, t: float) -> EngineStatus:
         dt = 1.0 / 30.0 if self._last_t is None else max(t - self._last_t, 1e-4)
         self._last_t = t
+        self._update_local(feat, t)
         if feat is not None:
             if t - self._seen_at > WAVE_LOST_S:
                 self._wave_hold = False
@@ -389,7 +443,7 @@ class Engine:
             # An open hand waved sideways switches desktops, like the trackpad.
             tips = feat.raw[[8, 12, 16, 20], :2].mean(axis=0)
             events += self.swipe.update(
-                self._open_hand(feat) and not self._down and self._scroll_feat is None, float(tips[0]) * 4 / 3, float(tips[1]), hand, t)
+                not self.local and self._open_hand(feat) and not self._down and self._scroll_feat is None, float(tips[0]) * 4 / 3, float(tips[1]), hand, t)
 
             if self.control_enabled:
                 self.swipes += sum(ev.name.startswith("swipe:") for ev in events)
@@ -597,7 +651,7 @@ class Engine:
     def _window_gesture(self, feat: HandFeatures, palm: np.ndarray, scale: float, t: float) -> bool:
         """Reserve the two simultaneous pinches for a title-bar drag."""
         lookup = self.window_title_bar
-        if not self.control_enabled or lookup is None:
+        if not self.settings.control_enabled or lookup is None:
             return False
         g = self.settings.gestures
         index, middle = feat.pinch[:2]
@@ -661,6 +715,9 @@ class Engine:
                 continue
             for b in bindings:
                 mode = b.mode
+                if self.local and not mode and not (
+                        ev.name.startswith("pinch") and all(a.type.startswith("mouse.") for a in b.actions)):
+                    continue            # nothing that reaches past the window
                 if mode:
                     if ev.kind == "enter":
                         self._enter_mode(mode, b.ident)

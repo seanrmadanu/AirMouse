@@ -168,6 +168,11 @@ class HomePage(Page):
         self.mini_btn = theme.FlatButton(camera_head, "Open mini window", self.toggle_mini,
                                          size=11, pad=(12, 4))
         self.mini_btn.pack(side="left", padx=(14, 0))
+        self.record_btn = theme.FlatButton(camera_head, "Record screen", app.toggle_recording,
+                                           size=11, pad=(12, 4))
+        self.record_btn.pack(side="left", padx=(6, 0))
+        tk.Label(camera_head, text="⌃⌥S", bg=theme.BG, fg=theme.FAINT,
+                 font=theme.font(11)).pack(side="left", padx=(6, 0))
 
         self.preview = CameraPreview(left, 480, 420)
         self.preview.grid(row=1, column=0, sticky="nsew")
@@ -211,6 +216,10 @@ class HomePage(Page):
 
     def toggle_mini(self) -> None:
         self.app.show_mini(self.app.mini is None)
+
+    def show_recording(self, text: str, on: bool) -> None:
+        self.record_btn.set_text(text)
+        self.record_btn.set_kind("primary" if on else "ghost")
 
     def show_mini_state(self, on: bool) -> None:
         self.mini_btn.set_text("Close mini window" if on else "Open mini window")
@@ -934,6 +943,12 @@ class HelpPage(Page):
                        "further to go faster. Spread them apart to stop."),
             ("Reposition", "Make a fist to park the cursor, move your hand somewhere "
                            "comfortable, then open up again - like lifting a mouse."),
+            ("Switch desktop", "Open your hand and wave it sideways. Bring it back a little slower "
+                               "than you wave to go again the same way."),
+            ("This window", "In the AirMouse window your hand works without taking control: point, "
+                            "pinch and scroll. The rest of the Mac needs Take control."),
+            ("Record", "Record screen, or Control-Option-S anywhere, starts and stops a recording. "
+                       "Files go to Movies > AirMouse, without sound."),
             ("Fine aim", "Index and pinky up slows the cursor right down."),
             ("Your own", "Record new hand shapes or pose sequences from + New on the "
                          "Gestures page and bind them to any shortcut, app, or command."),

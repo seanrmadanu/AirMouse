@@ -12,6 +12,7 @@ from concurrent.futures import Future
 import itertools
 import os
 import sys
+import time
 import tempfile
 from pathlib import Path
 
@@ -1178,6 +1179,102 @@ def test_zoom() -> None:
     check("coming close goes back to the full picture", z.window == FULL)
 
 
+def test_own_window() -> None:
+    section("Hand control inside the AirMouse window")
+    lib = PoseLibrary()
+    binds = BindingStore()
+    binds.add(Binding("mine", Trigger("pose:peace"), [Action("app.launch", {"app": "Safari"})], "Safari"))
+    st = Settings()
+    cur, kb = Cursor(dry_run=True), Keyboard(dry_run=True)
+    where = [(1200.0, 80.0)]
+    cur.location = lambda: where[0]
+    eng = Engine(st, lib, binds, cur, kb)
+    eng.mapper.bounds = (0, 0, 1280, 832)
+    ran = []
+    eng.runner.run_all = lambda actions: ran.extend(a.type for a in actions)
+    box = (200, 150, 900, 650)
+    t = 0.0
+
+    def feed(pose="point", x=0.5, y=0.5, n=1, gap=None):
+        nonlocal t
+        for _ in range(n):
+            t += 1 / 30
+            f = F.extract(S.pose(pose, center=(x, y)), "Right")
+            if gap is not None:
+                f.pinch[:2] = gap
+            eng.process(f, t)
+
+    feed(n=20)
+    check("without control and outside the window nothing moves", not cur.events)
+    eng.local_window = box
+    feed("open_palm", n=10)
+    feed("fist", n=10)
+    check("a hand that does not point stays out of it", not cur.events and not eng.local)
+    for x in np.linspace(0.1, 0.9, 12):
+        feed(x=x, y=0.9)
+    for x in np.linspace(0.9, 0.1, 12):
+        feed(x=x, y=0.1)
+    pts = np.array([(e.x, e.y) for e in cur.events])
+    check("pointing moves the cursor, only inside the window",
+          len(pts) > 10 and pts[:, 0].min() >= 200 and pts[:, 0].max() <= 900
+          and pts[:, 1].min() >= 150 and pts[:, 1].max() <= 650,
+          f"x {pts[:, 0].min():.0f}-{pts[:, 0].max():.0f}, y {pts[:, 1].min():.0f}-{pts[:, 1].max():.0f}")
+    check("the whole window is within reach", np.ptp(pts[:, 0]) > 650, f"{np.ptp(pts[:, 0]):.0f}")
+    feed(n=6)
+    for gap in ((0.8, 0.8), (0.1, 0.8), (0.1, 0.8), (0.1, 0.8), (0.8, 0.8), (0.8, 0.8)):
+        feed(gap=gap)
+    check("a pinch clicks there", ran == ["mouse.click"], str(ran))
+    ran.clear()
+    for x in np.linspace(0.8, 0.2, 7):
+        feed("open_palm", x=x)
+    feed("peace", n=15)
+    check("swipes and custom shapes do nothing there", not ran and not kb.events, str(ran))
+    feed(n=10)
+    cur.moved_by_user = lambda: True                # the trackpad takes over
+    n = len(cur.events)
+    feed(x=0.3, n=30)
+    check("using the trackpad pauses the hand", not eng.local and len(cur.events) == n)
+    cur.moved_by_user = lambda: False
+    feed(n=60)
+    check("the hand comes back afterwards", eng.local)
+    eng.local_window = None
+    n = len(cur.events)
+    for x in np.linspace(0.2, 0.8, 10):
+        feed(x=x)
+    check("leaving the window lets go at once", not eng.local and len(cur.events) == n)
+    eng.local_window = box
+    feed(n=10)
+    eng.set_control(True)
+    check("taking control opens up the whole screen",
+          not eng.local and eng.mapper.size[0] > 700 and not eng.pointer.snap.own_window)
+
+
+def test_recording() -> None:
+    section("Screen recording")
+    from airmouse import screenrec
+    folder = Path(tempfile.mkdtemp()) / "AirMouse"
+    name = screenrec.new_path(folder).name
+    check("recordings get plain names", all(c.isalnum() or c in "-." for c in name), name)
+    # Stands in for the macOS recorder: writes its file when told to stop.
+    fake = "import signal,sys,time\nsignal.signal(signal.SIGINT, lambda *a: (open(sys.argv[1],'w').write('x'), sys.exit(0)))\nprint('up', flush=True)\ntime.sleep(20)"
+    rec = screenrec.ScreenRecorder(folder, (sys.executable, "-c", fake))
+    rec.start()
+    time.sleep(0.6)
+    check("it reports that it is recording", rec.active and rec.finished() is None)
+    rec.stop()
+    done = None
+    for _ in range(50):
+        done = rec.finished()
+        if done is not None:
+            break
+        time.sleep(0.05)
+    check("stopping leaves the finished file", bool(done) and done.exists() and not rec.busy, str(done))
+    rec = screenrec.ScreenRecorder(folder, (sys.executable, "-c", "pass"))
+    rec.start()
+    rec._process.wait(timeout=10)
+    check("a recorder that saves nothing is reported", rec.finished() is False)
+
+
 def test_mini_window() -> None:
     section("Mini camera window")
     from airmouse.ui.mini import _image
@@ -1539,7 +1636,7 @@ def test_misread_frame() -> None:
 def main() -> int:
     print("AirMouse test suite (no camera, nothing real is touched)")
     for fn in (test_features, test_poses, test_library, test_filters, test_gestures,
-               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_partial_release, test_index_only_pointing, test_two_fingers, test_scroll_down_rough_tracking, test_scroll_down_hidden_fingers, test_pointing_glitches, test_scroll_lock, test_prediction, test_glide, test_misread_frame, test_primary_hand, test_arrow_shortcuts, test_swipe, test_wave_hold, test_follow_area, test_zoom, test_mini_window, test_window_grab, test_actions, test_engine):
+               test_sequences, test_pointer, test_snap_click, test_click_reliability, test_partial_release, test_index_only_pointing, test_two_fingers, test_scroll_down_rough_tracking, test_scroll_down_hidden_fingers, test_pointing_glitches, test_scroll_lock, test_prediction, test_glide, test_misread_frame, test_primary_hand, test_arrow_shortcuts, test_swipe, test_wave_hold, test_follow_area, test_zoom, test_own_window, test_recording, test_mini_window, test_window_grab, test_actions, test_engine):
         fn()
     print("\n" + "=" * 62)
     print(f"{len(PASS)} passed, {len(FAIL)} failed")

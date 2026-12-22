@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 import threading
+from collections import deque
 import time
 from dataclasses import dataclass, field
 
@@ -51,6 +52,7 @@ class Cursor:
         self._pos = self.location()
         self._shown = self._pos                 # where the pointer is drawn
         self._scroll_left = [0.0, 0.0]          # wheel travel still to send
+        self._trail: deque[tuple[float, float]] = deque(maxlen=60)   # last places drawn
         self._lock = threading.RLock()
         self._wake = threading.Event()
         self._glider: threading.Thread | None = None
@@ -59,6 +61,21 @@ class Cursor:
     def location(self) -> tuple[float, float]:
         loc = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
         return (float(loc.x), float(loc.y))
+
+    def moved_by_user(self) -> bool:
+        """True when the pointer is somewhere AirMouse did not put it lately."""
+        if not self._trail:
+            return False
+        x, y = self.location()
+        with self._lock:
+            return all(abs(x - px) > 4 or abs(y - py) > 4 for px, py in self._trail)
+
+    def adopt(self) -> None:
+        """Take the pointer from wherever the user left it."""
+        with self._lock:
+            self._pos = self._shown = self.location()
+            self._trail.clear()
+            self._trail.append(self._shown)
 
     def _record(self, ev: RecordedEvent) -> None:
         self.events.append(ev)
@@ -135,6 +152,7 @@ class Cursor:
 
     def _show(self, point: tuple[float, float]) -> None:
         x, y = self._shown = point
+        self._trail.append(point)
         if self._held:
             btn = next(iter(self._held))
             _, _, drag_type, mask = _BUTTON[btn]

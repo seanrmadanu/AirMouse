@@ -128,6 +128,7 @@ class TargetSnap:
     def __init__(self, desktop: DesktopTargets | None = None):
         self.local_targets: tuple[SnapTarget, ...] = ()
         self.desktop = desktop
+        self.own_window = False         # only snap to the app's own controls
         self.selected: SnapTarget | None = None
         self._confirmed = 0.0
         self.habits = ClickHabits()
@@ -142,7 +143,7 @@ class TargetSnap:
         now = monotonic()
         ahead = (point[0] + velocity[0] * LOOK_AHEAD_S, point[1] + velocity[1] * LOOK_AHEAD_S)
         local = self.local_targets
-        desktop = self.desktop.near(point) if self.desktop else ()
+        desktop = self.desktop.near(point) if self.desktop and not self.own_window else ()
         # The app's own widgets may also be exposed through macOS.
         local_bounds = {target.bounds for target in local}
         targets = _innermost(

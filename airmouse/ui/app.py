@@ -4,15 +4,17 @@ from __future__ import annotations
 import signal
 import tkinter as tk
 
-from .. import config
+from .. import config, permissions, screenrec
 from ..config import Settings
 from ..control.targets import SnapTarget
 from ..engine.bindings import BindingStore
 from ..runtime import Runtime
 from ..vision.library import PoseLibrary
 from . import theme
+from .hotkey import HotKey
 from .mini import MiniWindow
 from .pages import GesturesPage, HelpPage, HomePage, ScrollFrame, SettingsPage
+from .reach import ReachDialog
 
 NAV = [
     ("home", "Home"),
@@ -46,6 +48,14 @@ class AirMouseApp(tk.Tk):
         # Closed by hand: stay closed until control is taken again.
         self._mini_dismissed = False
         self._swipes_seen = 0
+        self._mini_by_itself = False
+        self.recorder = screenrec.ScreenRecorder()
+        self._record_text = ""
+        # Hand control inside this window, without taking control of the Mac.
+        self._let_go = False            # Esc was pressed; back on the next visit or click
+        self._was_front = False
+        self._trusted = None
+        self._hotkey_pressed = False
         self._build()
         if self.settings.mini_window:
             self.show_mini(True)
@@ -61,7 +71,9 @@ class AirMouseApp(tk.Tk):
         # macOS then reports a crash and nothing gets saved.
         self._quitting = False
         self.createcommand("::tk::mac::Quit", self.quit_app)
-        self.bind_all("<Escape>", lambda _e: self.set_control(False))
+        self.bind_all("<Escape>", lambda _e: self.let_go())
+        self.bind_all("<Button-1>", lambda _e: self._clicked(), add="+")
+        self.hotkey = HotKey(self._on_hotkey)
 
         self.after(120, self._start_runtime)
         self.after(REFRESH_MS, self._tick)
@@ -145,6 +157,7 @@ class AirMouseApp(tk.Tk):
     def show_mini(self, on: bool, by_itself: bool = False) -> None:
         if not by_itself:
             self._mini_dismissed = not on
+        self._mini_by_itself = on and by_itself
         if on and self.mini is None:
             # Closing is deferred: the button cannot vanish inside its own click.
             self.mini = MiniWindow(lambda: self.after(0, self.show_mini, False),
@@ -171,12 +184,84 @@ class AirMouseApp(tk.Tk):
         if self.runtime.error:
             self.set_banner(self.runtime.error, "bad")
 
+    def let_go(self) -> None:
+        """Esc: the hand moves nothing until this window is clicked or revisited."""
+        self._let_go = True
+        self.runtime.engine.local_window = None
+        self.set_control(False)
+
+    def _clicked(self) -> None:
+        self._let_go = False
+
+    def _front(self) -> bool:
+        return self.focus_displayof() is not None and self.state() == "normal"
+
+    def _own_window(self, front: bool) -> tuple | None:
+        """Where the hand may work without control: this window's contents."""
+        if front and not self._was_front:
+            self._let_go = False
+        self._was_front = front
+        if self._trusted is None:
+            self._trusted = permissions.check_accessibility()
+        if (not front or self._let_go or not self._trusted or self.settings.control_enabled
+                or self.runtime.sample_sink is not None or self.runtime.engine.recorder is not None
+                or self.focus_displayof().winfo_toplevel() is not self
+                or self.grab_current() is not None
+                or any(isinstance(w, ReachDialog) for w in self.winfo_children())):
+            return None
+        x, y = self.winfo_rootx(), self.winfo_rooty()
+        return (x + 2, y + 2, x + self.winfo_width() - 2, y + self.winfo_height() - 2)
+
+    # ---- screen recording ------------------------------------------------
+    def _on_hotkey(self) -> None:
+        self._hotkey_pressed = True     # acted on by the next tick, outside the callback
+
+    def toggle_recording(self) -> None:
+        if self.recorder.busy:
+            self.recorder.stop()
+            return
+        if not screenrec.allowed():
+            screenrec.ask()
+            self.set_banner(
+                "To record, turn on Terminal in System Settings > Privacy & Security > "
+                "Screen & System Audio Recording, then restart AirMouse.", "bad")
+            return
+        try:
+            self.recorder.start()
+        except OSError as error:
+            self.set_banner(f"Could not start recording: {error}", "bad")
+            return
+        self._mini_dismissed = False
+        self.set_banner("")
+
+    def _tick_recording(self, front: bool) -> None:
+        if self._hotkey_pressed:
+            self._hotkey_pressed = False
+            self.toggle_recording()
+        done = self.recorder.finished()
+        if done is not None:
+            if self._mini_by_itself:
+                self.show_mini(False, by_itself=True)
+            self.set_banner(f"Saved in Movies > AirMouse: {done.name}" if done else
+                            "Nothing was recorded. Check Screen & System Audio Recording for "
+                            "Terminal in System Settings > Privacy & Security.", "bad")
+        if self.recorder.active:
+            if not front and self.mini is None and not self._mini_dismissed:
+                self.show_mini(True, by_itself=True)
+            s = int(self.recorder.seconds)
+            text = f"● Stop recording {s // 60}:{s % 60:02d}"
+        else:
+            text = "Saving..." if self.recorder.busy else "Record screen"
+        if text != self._record_text:
+            self._record_text = text
+            self.pages["home"].show_recording(text, self.recorder.active)
+            self.title("AirMouse - recording" if self.recorder.active else "AirMouse")
+
     def toggle_control(self) -> None:
         self.set_control(not self.settings.control_enabled)
 
     def set_control(self, on: bool) -> None:
         if on:
-            from .. import permissions
             if not permissions.check_accessibility():
                 self.set_banner(
                     "AirMouse needs Accessibility permission before it can move the cursor. "
@@ -221,20 +306,24 @@ class AirMouseApp(tk.Tk):
             except tk.TclError:
                 pass
         on = self.settings.control_enabled
+        front = self._front()
+        self.runtime.engine.local_window = self._own_window(front)
+        local = self.runtime.engine.local
+        self._tick_recording(front)
         swipes = self.runtime.engine.swipes
         if swipes != self._swipes_seen:
             self._swipes_seen = swipes
             if self.mini is None and not self._mini_dismissed:
                 self.show_mini(True, by_itself=True)
         if self.mini is not None:
-            self.mini.update(snap.frame, on and snap.status.tracking)
+            self.mini.update(snap.frame, (on or local) and snap.status.tracking)
         if on != self._control_state:
             self._control_state = on
             self.arm_btn.set_text("Release control" if on else "Take control")
             self.arm_btn.set_kind("danger" if on else "primary")
-        self.state_dot.configure(text=snap.status.control_state if on else "Watching",
-                                 fg=theme.GOOD if on else theme.FAINT)
-        self._update_snap_targets(snap.status.snap_target if on else None, on)
+        self.state_dot.configure(text=snap.status.control_state if on or local else "Watching",
+                                 fg=theme.GOOD if on or local else theme.FAINT)
+        self._update_snap_targets(snap.status.snap_target if on or local else None, on or local)
         detail = snap.status.note
         if not detail and on and snap.status.snap_target is not None:
             detail = f"Snapped to {snap.status.snap_target.label}"
@@ -247,11 +336,17 @@ class AirMouseApp(tk.Tk):
                     detail = "Nothing to scroll here"
                 elif not detail:
                     detail = "Over scrollable content"
-        self.control_detail.configure(text=detail or ("Esc releases control" if on else ""))
+        self.control_detail.configure(text=detail or ("Esc releases control" if on else
+                                                    "Hand works in this window" if local else ""))
         self.after(REFRESH_MS, self._tick)
 
     def _update_snap_targets(self, selected: SnapTarget | None, control_on: bool) -> None:
         targets = []
+        buttons = {"arm": self.arm_btn}
+        if self.current == "home":
+            home = self.pages["home"]
+            buttons.update(mini=home.mini_btn, record=home.record_btn,
+                           left=home.hand_btns["Left"], right=home.hand_btns["Right"])
         focused = self.focus_displayof() if control_on else None
         for key, widget in self._nav_buttons.items():
             selected_here = selected is not None and selected.key == key
@@ -262,6 +357,12 @@ class AirMouseApp(tk.Tk):
                 targets.append(SnapTarget(str(widget.cget("text")), (
                     x, y, x + widget.winfo_width(), y + widget.winfo_height(),
                 ), key))
+        if focused is not None and focused.winfo_toplevel() == self:
+            for key, widget in buttons.items():
+                if widget.winfo_viewable():
+                    x, y = widget.winfo_rootx(), widget.winfo_rooty()
+                    targets.append(SnapTarget(str(widget.label.cget("text")), (
+                        x, y, x + widget.winfo_width(), y + widget.winfo_height()), key))
         self.runtime.engine.pointer.snap.local_targets = tuple(targets)
 
     # ---- shutdown --------------------------------------------------------
@@ -269,6 +370,8 @@ class AirMouseApp(tk.Tk):
         if self._quitting:
             return
         self._quitting = True
+        self.hotkey.close()
+        self.recorder.close()
         try:
             self.runtime.set_control(False)
             self.runtime.stop()
@@ -284,6 +387,8 @@ class AirMouseApp(tk.Tk):
 
 def main(dry_run: bool = False) -> int:
     app = AirMouseApp(dry_run=dry_run)
+    print("Screen recording is", "allowed" if screenrec.allowed() else "not allowed yet",
+          "for", permissions.host_app(), flush=True)
     # The launcher asks an older copy to quit this way before starting a new one.
     signal.signal(signal.SIGTERM, lambda *_: app.after(0, app.quit_app))
     app.mainloop()
