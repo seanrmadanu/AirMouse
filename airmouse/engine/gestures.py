@@ -59,19 +59,34 @@ class SwipeDetector:
     swipe between desktops. Feed it the fingertips, not the palm: a natural
     wave pivots at the wrist and barely moves the palm. Direction is as the
     user sees it in the mirrored preview.
+
+    Between two swipes the same way the hand has to travel back, and that
+    return stroke looks just like a swipe the other way except that people
+    make it more slowly. So strokes are compared with the user's own recent
+    swipes: after a swipe, the first stroke back counts only at close to
+    swiping speed. Once the hand has come back, either direction is open.
     """
 
     #: Mid-wave the hand blurs and briefly stops looking open.
     GRACE_S = 0.15
     #: Moving this far back (palm lengths) is the return stroke of a wave.
     RETURN = 0.8
-    #: After a swipe, a stroke the other way that begins this soon is the hand
-    #: coming back for another one, not a swipe back.
-    RETURN_S = 2.0
+    #: Turning round by this much (palm lengths) starts a new stroke.
+    TURN = 0.35
     #: Resting this long ends a stroke.
     PAUSE_S = 0.15
+    #: After this long a stroke back no longer has to prove it is a swipe.
+    RETURN_S = 2.0
+    #: Swipe speeds are compared only within one bout of swiping.
+    BOUT_S = 5.0
+    #: Speed is measured over this long.
+    SPEED_S = 0.10
+    #: Slower than this share of a normal swipe is just moving the hand.
+    SLOW = 0.5
+    #: After a fast stroke one way, slower than this share of it is coming back.
+    FOLLOW = 0.78
 
-    def __init__(self, distance: float = 1.3, window_s: float = 0.40, cooldown_s: float = 0.30):
+    def __init__(self, distance: float = 1.3, window_s: float = 0.40, cooldown_s: float = 0.25):
         self.distance = distance        # palm lengths of sideways travel
         self.window_s = window_s
         self.cooldown_s = cooldown_s
@@ -79,66 +94,137 @@ class SwipeDetector:
         self._active_at = -10.0
         self._still_since: float | None = None
         self._last_fire = -10.0
-        # These outlive a closed or lost hand: tracking often drops mid-wave,
-        # and the return stroke must not count just because it did.
-        self._last_dir = 0              # -1 left, +1 right, 0 once the hand is back
+        # The stroke in progress: one sideways movement between two turns.
+        self._dir = 0
+        self._peak = 0.0                # fastest so far, palm lengths/s
+        self._far = 0.0                 # furthest point so far
+        self._fired = False             # this stroke has already swiped
+        # What happened since the last swipe. This outlives a closed or lost
+        # hand, because tracking often drops out mid-wave.
+        self._last_dir = 0              # -1 left, +1 right
         self._edge = 0.0                # furthest point the last swipe reached
         self._returned = False          # the hand has come back from there
-        self._rested = True             # ready for the same direction again
+        self._settled = True            # and then stopped or turned round
+        self._rested = True             # stopped at any point since
+        self._back_peak = 0.0           # speed of the stroke back
+        self._speeds: list[float] = []  # peak speeds of recent swipes
+        #: How fast this user's return strokes are, relative to their swipes.
+        self._return_ratio = 0.80
 
     def _clear(self) -> None:
         self._track.clear()
         self._still_since = None
+        self._end_stroke(0)
 
-    def _allowed(self, direction: int, start_t: float) -> bool:
-        if self._last_dir == 0:
-            return True
+    def _end_stroke(self, new_dir: int) -> None:
+        if self._fired:
+            self._speeds = (self._speeds + [self._peak])[-5:]
+        self._dir, self._peak, self._fired = new_dir, 0.0, False
+
+    def _normal(self, t: float) -> float:
+        """Peak speed of the user's recent swipes, or 0 outside a bout."""
+        if not self._speeds or t - self._last_fire > self.BOUT_S:
+            return 0.0
+        return float(np.median(self._speeds))
+
+    def _needed(self, direction: int, t: float) -> float | None:
+        """Speed this stroke must reach to be a swipe, or None if it cannot be."""
+        normal = self._normal(t)
+        if normal == 0.0:
+            return 0.0
+        slow = self.SLOW * normal
         if direction == self._last_dir:
-            return self._returned or self._rested
-        return start_t - self._last_fire > self.RETURN_S
+            if not (self._returned or self._rested):
+                return None
+            # After a fast stroke the other way this may be *its* return.
+            return max(slow, self.FOLLOW * min(self._back_peak, 1.2 * normal))
+        if self._settled or t - self._last_fire > self.RETURN_S:
+            return slow
+        # Swinging straight back without a stop is winding up for the next one.
+        least = 0.80 if self._rested else 1.20
+        return float(np.clip(self._return_ratio + 0.18, least, 1.25)) * normal
+
+    def _follow(self, x: float, palm: float, t: float) -> None:
+        """Split the movement into strokes and note when the hand is back."""
+        past = [p for p in self._track if t - p[0] <= self.SPEED_S + 1e-6]
+        span = t - past[0][0]
+        speed = (x - past[0][1]) / palm / span if span > 0.05 else 0.0
+        if self._dir == 0:
+            if abs(speed) > 1.5:
+                self._end_stroke(1 if speed > 0 else -1)
+                self._far = x
+        elif (x - self._far) * self._dir > 0:
+            self._far = x
+        elif (self._far - x) * self._dir > self.TURN * palm:
+            self._end_stroke(-self._dir)
+            self._far = x
+            if self._last_dir and self._returned and self._dir == self._last_dir:
+                self._settled = True
+        if self._dir:
+            self._peak = max(self._peak, speed * self._dir)
+            if self._last_dir and self._dir == -self._last_dir and not self._settled:
+                self._back_peak = max(self._back_peak, self._peak)
 
     def update(self, active: bool, x: float, y: float, scale: float, t: float) -> list[GestureEvent]:
+        if self._last_dir:
+            # Followed even while the hand is closed: it may come back like that.
+            self._edge = (min if self._last_dir < 0 else max)(self._edge, x)
+            if abs(x - self._edge) >= self.RETURN * max(scale, 1e-6):
+                self._returned = True
         if active:
             self._active_at = t
         elif t - self._active_at > self.GRACE_S:
             self._clear()
+            if self._returned:
+                self._settled = True    # came back and closed: that wave is over
             return []
         if self._track and t - self._track[-1][0] > self.GRACE_S:
             self._clear()           # tracking dropped out; not one movement
         self._track.append((t, x, y, max(scale, 1e-6)))
         while t - self._track[0][0] > self.window_s:
             self._track.pop(0)
-        # One palm length for the whole wave: it foreshortens as the hand turns.
-        palm = float(np.median([p[3] for p in self._track]))
-        if self._last_dir:
-            self._edge = (min if self._last_dir < 0 else max)(self._edge, x)
-            if abs(x - self._edge) >= self.RETURN * palm:
-                self._returned = True
         if len(self._track) < 2:
             return []
+        # One palm length for the whole wave: it foreshortens as the hand turns.
+        palm = float(np.median([p[3] for p in self._track]))
+        self._follow(x, palm, t)
         (ta, xa, ya, _), (tb, xb, yb, _) = self._track[-2:]
         if float(np.hypot(xb - xa, yb - ya)) / palm / max(tb - ta, 1e-3) < 1.5:
             self._still_since = t if self._still_since is None else self._still_since
             if t - self._still_since >= self.PAUSE_S:
                 self._rested = True
-                if self._last_dir and self._returned:
-                    self._last_dir = 0      # back at the start: either way is new
-                    del self._track[:-1]    # but the stroke that got here is spent
+                if self._dir:
+                    self._end_stroke(0)
+                if self._returned and not self._settled:
+                    self._settled = True
+                    del self._track[:-1]    # the stroke that got here is spent
         else:
             self._still_since = None
-        if not active or t - self._last_fire < self.cooldown_s:
+        if (not active or self._dir == 0 or self._fired
+                or t - self._last_fire < self.cooldown_s):
             return []
-        for direction in (-1, 1):
-            # From the furthest point, so a pause or wind-up does not hide the wave.
-            start = max(self._track, key=lambda p: (x - p[1]) * direction)
-            dx, dy = (x - start[1]) * direction / palm, (y - start[2]) / palm
-            if (dx >= self.distance and dx > 1.5 * abs(dy)
-                    and self._allowed(direction, start[0])):
-                self._last_fire, self._last_dir, self._edge = t, direction, x
-                self._returned = self._rested = False
-                self._clear()
-                return [GestureEvent("swipe:left" if direction < 0 else "swipe:right", "fire", t)]
-        return []
+        direction = self._dir
+        # From the furthest point, so a pause or wind-up does not hide the wave.
+        start = max(self._track, key=lambda p: (x - p[1]) * direction)
+        dx, dy = (x - start[1]) * direction / palm, (y - start[2]) / palm
+        if dx < self.distance or dx <= 1.5 * abs(dy):
+            return []
+        needed = self._needed(direction, t)
+        if needed is None or self._peak < needed:
+            return []
+        normal = self._normal(t)
+        if direction == self._last_dir and normal and self._back_peak:
+            # Another swipe the same way: the stroke between was a return.
+            ratio = min(self._back_peak / normal, 1.05)
+            rate = 0.7 if ratio > self._return_ratio else 0.5
+            self._return_ratio += rate * (ratio - self._return_ratio)
+        if normal == 0.0:
+            self._speeds = []
+        self._last_fire, self._last_dir, self._edge = t, direction, x
+        self._returned = self._settled = self._rested = False
+        self._back_peak = 0.0
+        self._fired = True
+        return [GestureEvent("swipe:left" if direction < 0 else "swipe:right", "fire", t)]
 
 
 class PinchDetector:
